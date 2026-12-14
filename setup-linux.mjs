@@ -13,7 +13,7 @@ import {deploymentPlan,applyDeployment,findTool} from './setup.mjs';
 
 // Pure content builders, exported for tests. Importing this module must not
 // run a deployment; main() below only runs when the file is executed directly.
-export function systemdUnit(kind,program,{appHome,node,envPath}){
+export function systemdUnit(kind,program,{appHome,node,envPath,home}){
  return `[Unit]
 Description=Herdr Workbench ${kind}
 After=network.target
@@ -24,7 +24,7 @@ StartLimitBurst=5
 Type=simple
 WorkingDirectory=${appHome}
 Environment=HERDR_WORKBENCH_HOME=${appHome}
-Environment=PATH=${envPath}
+${home?`Environment=HOME=${home}\n`:''}Environment=PATH=${envPath}
 ExecStart=${node} ${program}
 Restart=always
 RestartSec=10
@@ -72,7 +72,7 @@ plan.files=plan.files.filter(f=>!f.target.includes(path.join('Library','LaunchAg
 
 const binDir=input.bin||path.join(os.homedir(),'.local/bin');
 const envPath=[binDir,path.dirname(tools.node),path.dirname(tools.codex),'/usr/local/bin','/usr/bin','/bin'].join(':');
-const unitFor=(kind,program)=>systemdUnit(kind,program,{appHome:plan.config.appHome,node:tools.node,envPath});
+const unitFor=(kind,program)=>systemdUnit(kind,program,{appHome:plan.config.appHome,node:tools.node,envPath,home:os.homedir()});
 const units=[['web',path.join(plan.config.appHome,'web/server.mjs')],['queue',path.join(plan.config.appHome,'background.mjs')]].map(([kind,program])=>({name:'herdr-workbench-'+kind+'.service',target:'/etc/systemd/system/herdr-workbench-'+kind+'.service',content:unitFor(kind,program)}));
 const logrotate={target:'/etc/logrotate.d/herdr-workbench',content:logrotateConfig(plan.config.appHome)};
 

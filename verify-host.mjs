@@ -20,6 +20,30 @@ if(process.platform==='linux'){
  try{const version=run(path.join(os.homedir(),'.local/bin','hc'),['-V']).trim().split('\n')[0].slice(0,120);check('hc CLI',true,version);}catch{check('hc CLI',false,'Check the official installation and PATH.');}
  for(const name of ['herdr-workbench-web','herdr-workbench-queue']){
   try{check(name,run('systemctl',['is-active',name]).trim()==='active');}catch{check(name,false,'Inspect the systemd unit and its logs.');}
+  // The services resolve launcher paths from os.homedir(); systemd's default
+  // HOME for root is /root, which broke dispatch (startup_uncertain) until the
+  // units pinned HOME to the install home. `systemctl show` reports the
+  // effective environment of the running service (unit + drop-ins merged),
+  // which is what the service process actually receives, so it decides the
+  // check; the merged unit text from `systemctl cat` only refines the failure
+  // detail (unit not fixed yet vs fixed but service not restarted).
+  try{
+   const shown=run('systemctl',['show',name,'-p','Environment']);
+   const serviceHome=shown.replace(/^Environment=/,'').match(/(?:^|\s)HOME=([^\s"]+)/)?.[1];
+   if(serviceHome===os.homedir())check(name+' HOME environment',true);
+   else{
+    let detail='systemd reports no HOME='+os.homedir()+' for the service; rerun the installer.';
+    try{
+     let configured;
+     for(const line of run('systemctl',['cat',name]).split('\n')){
+      const assignment=line.match(/^Environment=(.*)$/)?.[1];
+      if(assignment!==undefined)configured=assignment===''?undefined:(assignment.match(/(?:^|\s)HOME=([^\s"]+)/)?.[1]??configured);
+     }
+     if(configured===os.homedir())detail='The unit configures HOME='+os.homedir()+' but the running service does not have it; restart the service.';
+    }catch{}
+    check(name+' HOME environment',false,detail);
+   }
+  }catch{check(name+' HOME environment',false,'Inspect the systemd unit and its logs.');}
  }
  if(config){
   check('Background queue heartbeat',serviceAlive(home));

@@ -13,6 +13,12 @@ test('linux systemd units pin the resource limits and start limits',()=>{
   assert(unit.includes('StandardOutput=append:'+appHome+'/logs/'+kind+'.log'));
  }
 });
+test('linux systemd units pin HOME to the install home so os.homedir() resolves there',()=>{
+ for(const kind of ['web','queue']){
+  const unit=systemdUnit(kind,appHome+'/'+kind+'.mjs',{appHome,node:'/usr/bin/node',envPath:'/usr/bin:/bin',home:'/home/unit'});
+  assert.match(unit,/^Environment=HOME=\/home\/unit$/m);
+ }
+});
 test('linux logrotate config bounds service and hook logs with the reviewed rules',()=>{
  const config=logrotateConfig(appHome);
  assert(config.startsWith(appHome+'/logs/*.log '+appHome+'/logs/*.jsonl {'));
