@@ -152,6 +152,12 @@ node setup-linux.mjs --origin https://your-host.your-tailnet.ts.net --login owne
 - SSE 即時更新以 `fs.watch` 為主、輪詢為備援；Linux 備援間隔放寬為 5 秒，macOS 維持 1 秒（該輪詢是 macOS 上 watch 事件可能遺漏的 workaround）。
 - 靜態資源（HTML/CSS/JS/圖示）改記憶體快取供後續請求，檔案變更以 stat 版本即時失效；超過 1 MB 的檔案不快取、每次讀新內容。
 
+第三批（部署修復）：
+
+- 起因：2026-12-15 首次真實派工時訊息卡在 `startup_uncertain`。systemd 單元未設定 `HOME`，服務以 root 運行時程序內 `os.homedir()` 解析為 `/root`，啟動器路徑 `~/.local/bin/herdr-team-lead` 指向不存在的位置，領頭羊無法啟動；當下先以 systemd drop-in 補上 `HOME` 應急。
+- `setup-linux.mjs` 產生的 systemd 單元（web 與 queue）改為原生寫入 `Environment=HOME=<安裝 home>`（與部署路徑同一個 home），不再依賴 drop-in；單元測試斷言兩支單元都含此行。
+- `verify-host.mjs` 新增檢查（web／queue 各一項）：以 `systemctl show` 回報的服務有效環境為判準，`HOME` 不是安裝 home 時判失敗。已以暫時性 fixture 單元驗證：無 `HOME`、錯誤 `HOME` 時判失敗，正確 `HOME` 時通過。
+
 ### Google Drive 與儲存
 
 主機安裝 Google Drive 桌面版，親自登入並選擇串流檔案。在 PWA「設定 → 連線與儲存」查看狀態、指定主機的 Drive 專案資料夾；也能重新執行 `node setup.mjs --drive-root "<Finder 核對的串流資料夾>"`。
