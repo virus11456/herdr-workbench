@@ -62,7 +62,7 @@ v43 使用即時通知更新訊息和狀態，斷線時保留輪詢與重連。�
 
 ## 安裝前
 
-背景安裝器目前支援 macOS。Windows 不支援這套 POSIX 啟動器，Linux 服務安裝未經實機驗證。
+背景安裝器支援 macOS（LaunchAgent）與 Linux（systemd，見下方「Linux 安裝」）。Windows 不支援這套 POSIX 啟動器。
 
 先從官方來源安裝依賴並加入 PATH，由使用者完成登入、信任與授權：
 
@@ -121,6 +121,17 @@ tailscale serve --bg --set-path=/herdr http://127.0.0.1:48724
 保留其他既有 Serve 路徑，不要 reset；不使用 Funnel。另一台已加入同一 tailnet 的裝置開啟 `https://your-host.your-tailnet.ts.net/herdr/`。Web 只綁 loopback，並驗證本人 Tailscale 身分、Origin 與 CSRF；不可直接公開轉送此埠。
 
 目前是同一使用者的跨裝置工作台，尚未提供多租戶 SaaS 隔離。
+
+### Linux 安裝（systemd）
+
+Linux 使用專用驅動 `setup-linux.mjs`：它重用 `setup.mjs` 的部署規劃（檔案布局、設定、hook 與啟動腳本皆與 macOS 相同），只把 LaunchAgent 換成兩個 systemd 系統服務 `herdr-workbench-web` 與 `herdr-workbench-queue`，其餘行為一致（Web 只綁 loopback、同一套 Tailscale 身分／Origin／CSRF 驗證）。
+
+```sh
+node setup-linux.mjs --dry-run --origin https://your-host.your-tailnet.ts.net --login owner@example.com
+node setup-linux.mjs --origin https://your-host.your-tailnet.ts.net --login owner@example.com
+```
+
+`--dry-run` 只列出部署範圍，不寫入、不啟動。服務日誌寫入 `~/.config/herdr-workbench/logs/`。主機需備妥 Node.js 20+、`hc` 與至少 Codex CLI；Claude、MiniMax、Antigravity CLI 缺少時只影響對應代理，不阻擋安裝，登入仍由本人完成。Linux 主機裝有正式 Tailscale 用戶端時，私人入口同樣以 `tailscale serve --bg --set-path=/herdr http://127.0.0.1:48724` 開啟，不使用 Funnel。僅本機操作（無 Tailscale Serve）時 `--origin` 與 `--login` 可先用佔位值，日後以正式值重跑即可更新設定。
 
 ### Google Drive 與儲存
 
