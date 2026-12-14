@@ -131,7 +131,7 @@ node setup-linux.mjs --dry-run --origin https://your-host.your-tailnet.ts.net --
 node setup-linux.mjs --origin https://your-host.your-tailnet.ts.net --login owner@example.com
 ```
 
-`--dry-run` 只列出部署範圍，不寫入、不啟動。服務日誌寫入 `~/.config/herdr-workbench/logs/`。主機需備妥 Node.js 20+、`hc` 與至少 Codex CLI；Claude、MiniMax、Antigravity CLI 缺少時只影響對應代理，不阻擋安裝，登入仍由本人完成。Linux 主機裝有正式 Tailscale 用戶端時，私人入口同樣以 `tailscale serve --bg --set-path=/herdr http://127.0.0.1:48724` 開啟，不使用 Funnel。僅本機操作（無 Tailscale Serve）時 `--origin` 與 `--login` 可先用佔位值，日後以正式值重跑即可更新設定。
+`--dry-run` 只列出部署範圍，不寫入、不啟動。服務日誌寫入 `~/.config/herdr-workbench/logs/`。主機需備妥 Node.js 20+、`hc` 與至少 Codex CLI；Claude、MiniMax、Antigravity CLI 缺少時只影響對應代理，不阻擋安裝，登入仍由本人完成。Linux 主機裝有正式 Tailscale 用戶端時，私人入口同樣以 `tailscale serve --bg --set-path=/herdr http://127.0.0.1:48724` 開啟，不使用 Funnel。僅本機操作（無 Tailscale Serve）時 `--origin` 與 `--login` 可先用佔位值，日後以正式值重跑即可更新設定。重跑 `setup-linux.mjs` 更新既有安裝（已有 `service.json`）時，部署結尾會自動 restart 兩支服務讓新版生效；首次安裝則維持 enable 並立即啟動。部署同時寫入 `/etc/logrotate.d/herdr-workbench`，讓 `logs/` 下的 `.log` 與 `.jsonl` 超過 5M 時輪替（保留 4 份、壓縮）。
 
 ### Google Drive 與儲存
 
