@@ -342,3 +342,18 @@ test('a missing reply for one idle agent does not hold another agent queue',t=>{
  c.run=(_cmd,args)=>{if(args[0]==='get'){const b=bindings[args[1]];return{address:args[1],cwd:c.cwd,state:'live',parent:null,status:{app:b.provider==='codex'?'codex':'mcode',state:'done'},labels:{'team.direct':'true','team.agent':b.agentId,'team.chat':c.chat}};}if(args[0]==='send'){sent.push(args[1]);return{ok:true};}throw Error('No unexpected restart');};
  enqueueDirect(c,'engineer','Wait for original reply','bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb');enqueueDirect(c,'reviewer','Independent question','cccccccc-cccc-cccc-cccc-cccccccccccc');assert.equal(drainDirect(c).sent,1);assert.deepEqual(sent,['tunitreviewer']);assert.equal(JSON.parse(fs.readFileSync(path.join(c.teamDir,'direct-bindings.json'))).tunitengineer.lastMessageId,'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
 });
+
+test('a review job whose source agent is busy is reported pending, not silently idle',t=>{
+ const {c}=fixture(t);fs.mkdirSync(c.teamDir,{recursive:true});fs.mkdirSync(c.teamBase,{recursive:true});
+ const source='tunitsource',target='tunittarget';
+ fs.writeFileSync(path.join(c.teamDir,'direct-bindings.json'),JSON.stringify({[source]:{agentId:'engineer',provider:'codex',chat:c.chat}}));
+ fs.writeFileSync(path.join(c.teamBase,'direct-bindings.json'),JSON.stringify({[target]:{agentId:'engineer',provider:'codex',chat:'legacy'}}));
+ const job={id:'job-pending',status:'awaiting_review',notified:false,revision:1,sourceAgent:'engineer',sourceTerminal:source,targetTerminal:target,targetChat:'legacy',reply:'Verified answer: 42',acceptance:'Final verified number must be 42'};
+ fs.writeFileSync(path.join(c.teamDir,'collaborations.json'),JSON.stringify({[job.id]:job}));
+ let sourceState='working';
+ c.run=(_cmd,args)=>{if(args[0]==='get'){const id=args[1];return{address:id,cwd:c.cwd,state:'live',parent:null,status:{app:'codex',state:id===source?sourceState:'idle'},labels:{'team.direct':'true','team.agent':'engineer','team.chat':id===source?c.chat:'legacy'}};}if(args[0]==='read')return{text:'Verified answer: 42'};if(args[0]==='send')return{ok:true};throw Error('Unexpected Core command: '+args[0]);};
+ const blocked=drainCollaboration(c);assert.equal(blocked.sent,0);assert.equal(blocked.pending,1);
+ assert.equal(JSON.parse(fs.readFileSync(path.join(c.teamDir,'collaborations.json')))[job.id].notified,false);
+ sourceState='idle';const delivered=drainCollaboration(c);assert.equal(delivered.sent,1);assert.equal(delivered.pending,0);
+ assert.equal(JSON.parse(fs.readFileSync(path.join(c.teamDir,'collaborations.json')))[job.id].notified,true);
+});
