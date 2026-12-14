@@ -1,4 +1,5 @@
 import {processLock} from './process-lock.mjs';
+import {tailLines} from './jsonl.mjs';
 import {hookReplyContext,recoverClaudeReplies} from './reply-recovery.mjs';
 import {agentPolicyPrompt,networkPreapproved,reviewNewRole} from './agent-policy.mjs';
 import {projectMemoryPrompt,conversationHistoryPrompt} from './project-memory.mjs';
@@ -379,7 +380,7 @@ function captureWorkerReply(event,c,role,control,usageSource) {return withWorker
  binding.capturedAt=Date.now();
  if(worker.cwd===c.cwd&&['codex','antigravity','mcode','minimax'].includes(worker.status?.app))saveProviderUsage(c,usageProvider[role],event,usageSource);
  let explicit=false;
- try{explicit=fs.readFileSync(path.join(teamDir(c),'messages.jsonl'),'utf8').trim().split('\n').slice(-200).some(line=>{const e=JSON.parse(line);return e.terminal===c.terminal&&e.kind==='worker-report'&&!['codex-notify','antigravity-stop','minimax-stop'].includes(e.via)&&!titleMetadata(e.text)&&Date.parse(e.time)>=binding.sentAt;});}catch{}
+ try{explicit=tailLines(path.join(teamDir(c),'messages.jsonl'),200).some(line=>{const e=JSON.parse(line);return e.terminal===c.terminal&&e.kind==='worker-report'&&!['codex-notify','antigravity-stop','minimax-stop'].includes(e.via)&&!titleMetadata(e.text)&&Date.parse(e.time)>=binding.sentAt;});}catch{}
  settleWorkerTurn(c);
  if(explicit){binding.captureHash=hash;save(file,bindings);return{captured:false,reason:'explicit_report_already_sent'};}
  const result=report(c,control.terminal,binding.name||role,text,{via:{Codex:'codex-notify',Antigravity:'antigravity-stop',MiniMax:'minimax-stop'}[role]});binding.captureHash=hash;save(file,bindings);return {captured:true,...result};

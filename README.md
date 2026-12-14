@@ -133,6 +133,25 @@ node setup-linux.mjs --origin https://your-host.your-tailnet.ts.net --login owne
 
 `--dry-run` 只列出部署範圍，不寫入、不啟動。服務日誌寫入 `~/.config/herdr-workbench/logs/`。主機需備妥 Node.js 20+、`hc` 與至少 Codex CLI；Claude、MiniMax、Antigravity CLI 缺少時只影響對應代理，不阻擋安裝，登入仍由本人完成。Linux 主機裝有正式 Tailscale 用戶端時，私人入口同樣以 `tailscale serve --bg --set-path=/herdr http://127.0.0.1:48724` 開啟，不使用 Funnel。僅本機操作（無 Tailscale Serve）時 `--origin` 與 `--login` 可先用佔位值，日後以正式值重跑即可更新設定。重跑 `setup-linux.mjs` 更新既有安裝（已有 `service.json`）時，部署結尾會自動 restart 兩支服務讓新版生效；首次安裝則維持 enable 並立即啟動。部署同時寫入 `/etc/logrotate.d/herdr-workbench`，讓 `logs/` 下的 `.log` 與 `.jsonl` 超過 5M 時輪替（保留 4 份、壓縮）。
 
+### Linux 版優化紀錄
+
+第一批（已上線）：
+
+- 背景佇列閒置時逐步降頻（1.5 秒→最長 15 秒），且 `service-status.json` 只在結果變化時寫入、心跳最多每 60 秒一次：狀態檔寫入由約 57,600 次/日降至 ≤1,440 次/日。
+- 服務日誌以 logrotate 輪替（見上段）；systemd 服務加上限 `MemoryMax=768M`、`CPUQuota=150%` 與啟動重試上限。
+- 部署重跑自動 restart 兩支服務（見上段）；`verify-host.mjs` 新增 Linux 健康檢查，輸出單一 JSON（服務狀態、心跳、`/health`、版本）。
+- 全套測試 262 項。
+
+第二批（量測條件：以 fixture 建立 5.20 MiB、6,151 行的 `messages.jsonl`，同一台機器、同一 fixture，各量 7 次取中位數；未使用正式服務量測）：
+
+- `/api/state` 的專案清單改以來源檔 stat 版本鍵快取，檔案未變不重讀重算；檔案一變更，下一次回應立即反映新內容（有測試覆蓋）。
+- `state` 的最近 300 則訊息改尾端 offset 讀取，不再整檔讀入：14.5 ms → 2.3 ms。
+- 對話 transcript 快取原本對超過 2 MB 的檔案完全停用，檔案越大、每次呼叫全檔重解析的成本越高（此 fixture 為 27.8 ms/次）；改為不限單檔大小、總量 32 MB 預算的 LRU 快取，重複呼叫只剩 stat 檢查，不再重讀重解析。
+- 回報捕捉的近期訊息掃描（末 200 行）改尾端讀取：14.4 ms → 1.3 ms。
+- 工作回報去重掃描改為原始位元組搜尋，不再逐行解析 JSON（去重仍涵蓋完整歷史、結果不變）：22.8 ms → 4.2 ms。
+- SSE 即時更新以 `fs.watch` 為主、輪詢為備援；Linux 備援間隔放寬為 5 秒，macOS 維持 1 秒（該輪詢是 macOS 上 watch 事件可能遺漏的 workaround）。
+- 靜態資源（HTML/CSS/JS/圖示）改記憶體快取供後續請求，檔案變更以 stat 版本即時失效；超過 1 MB 的檔案不快取、每次讀新內容。
+
 ### Google Drive 與儲存
 
 主機安裝 Google Drive 桌面版，親自登入並選擇串流檔案。在 PWA「設定 → 連線與儲存」查看狀態、指定主機的 Drive 專案資料夾；也能重新執行 `node setup.mjs --drive-root "<Finder 核對的串流資料夾>"`。

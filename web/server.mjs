@@ -11,6 +11,7 @@ import {createPushStore} from './push.mjs';
 import {artifactReferences,driveArtifactLink,readArtifact} from './artifacts.mjs';
 import {messageWithAttachments,uploadAttachment} from './attachments.mjs';
 import {checklist} from '../checklist.mjs';
+import {tailLines} from '../jsonl.mjs';
 import {sidebarState,updateSidebar,rosterRevision,manageAgent,managementActive} from './agent-management.mjs';
 import {enqueueDirect,adoptWorkerChat,pendingRegistrations,decideSkillRequest,retryDirect,chatTaskControls,actOnChatTask,withRosterState} from '../direct.mjs';
 import {validateDriveRoot,storageStatus,serviceAlive} from '../storage.mjs';
@@ -31,6 +32,25 @@ const write=(file,value)=>{fs.mkdirSync(path.dirname(file),{recursive:true,mode:
 const release={uiBuild:fs.readFileSync(path.join(root,'index.html'),'utf8').match(/app\.js\?v=([a-z0-9-]+)/)?.[1]??null,appVersion:read(new URL('../package.json',import.meta.url))?.version??null};
 const projectId=folder=>createHash('sha256').update(folder).digest('hex').slice(0,20);
 const failure=(message,status=400)=>Object.assign(new Error(message),{status});
+// Small static assets used to be re-read from disk on every request. Cache
+// their bytes keyed by each file's stat version, so an on-disk change (for
+// example a redeploy) invalidates immediately; files above the cap are
+// always served fresh from disk.
+export function createStaticFileCache({maxBytes=1024*1024,maxEntries=32}={}) {
+  const entries=new Map();
+  return file=>{
+    const stat=fs.statSync(file);
+    const version=[stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs].join(':');
+    const cached=entries.get(file);
+    if(cached?.version===version)return cached.data;
+    const data=fs.readFileSync(file);
+    if(stat.size<=maxBytes){
+      entries.delete(file);entries.set(file,{version,data});
+      if(entries.size>maxEntries)entries.delete(entries.keys().next().value);
+    }
+    return data;
+  };
+}
 function categoryName(value){
   if(typeof value!=='string'||value.length>40||/[\p{Cc}]/u.test(value))throw failure('分類名稱最多 40 字。');
   const name=value.trim();
@@ -46,16 +66,26 @@ export function createServer(config) {
   const categoriesFile=path.join(home,'web','project-categories.json');
   const rememberSelection=(p,chat)=>write(activeFile,{project:p.id||projectId(p.folder),chat});
   const csrf=randomBytes(32).toString('hex');let lastMessages=new Map();
+  // projects() re-reads and re-parses four small JSON files on every call,
+  // and state() calls it several times per request. Cache the computed list
+  // keyed by the files' stat versions; any write (including the rename-based
+  // write() helper, which changes ino) invalidates it immediately.
+  let projectsCache=null;
   const projects=()=>{
+    const files=[categoriesFile,path.join(home,'shared.json'),extraFile,projectFile];
+    const version=files.map(file=>{try{const st=fs.statSync(file);return [st.ino,st.size,st.mtimeMs,st.ctimeMs].join(':');}catch(e){if(e.code==='ENOENT')return 'missing';throw e;}}).join('|');
+    if(projectsCache?.version===version)return projectsCache.list;
     const categories=read(categoriesFile,{});
     const shared=read(path.join(home,'shared.json'),{}),extra=read(extraFile,[]);
     const all=[...(shared['team-chat.projects']||[])];
     for(const p of read(projectFile,[]))if(!all.some(x=>x.folder===p.folder))all.push(p);
-    return all.filter(p=>typeof p.folder==='string'&&Array.isArray(p.chats)).map(p=>{
+    const list=all.filter(p=>typeof p.folder==='string'&&Array.isArray(p.chats)).map(p=>{
       const chats=[...p.chats];for(const c of extra.filter(c=>c.folder===p.folder))if(!chats.some(x=>x.id===c.id))chats.push(c);
       const id=/^[a-f0-9]{20}$/.test(p.stableId||'')?p.stableId:projectId(p.folder);
       return {...p,id,category:categories[id]??p.category??'',chats:chats.filter(c=>validChat(c.id))};
     });
+    projectsCache={version,list};
+    return list;
   };
   const activityCache=new Map();
   const legacyAgent='__coordinator__';
@@ -89,11 +119,19 @@ export function createServer(config) {
         }
         activity.set(owner,entry);
       }
-      const parsed={version,rows,deliveries,activity};
-      if(stat.size<=2*1024*1024){
-        activityCache.delete(file);
-        activityCache.set(file,parsed);
-        if(activityCache.size>16)activityCache.delete(activityCache.keys().next().value);
+      const parsed={version,rows,deliveries,activity,bytes:stat.size};
+      activityCache.delete(file);
+      activityCache.set(file,parsed);
+      // Files over 2MB used to be excluded from this cache entirely, so
+      // every call re-read and re-parsed the whole transcript — a cliff
+      // that grew with the file. Cache regardless of size, but bound the
+      // total source bytes held (parsed rows inflate memory well beyond
+      // the source size); the newest entry is always kept.
+      let totalBytes=0;for(const entry of activityCache.values())totalBytes+=entry.bytes;
+      while(activityCache.size>1&&(activityCache.size>16||totalBytes>32*1024*1024)){
+        const oldest=activityCache.keys().next().value;
+        totalBytes-=activityCache.get(oldest).bytes;
+        activityCache.delete(oldest);
       }
       return parsed;
     }catch(error){if(error.code!=='ENOENT')throw error;return {version:'empty',rows:[],deliveries:new Map(),activity:new Map()};}
@@ -233,7 +271,7 @@ export function createServer(config) {
       entry.topics=Object.fromEntries(transcript(scope).activity);
     }
     const control=read(path.join(c.teamDir,'control.json'));
-    let messages=[],messagesRevision='empty';try{const st=fs.statSync(path.join(c.teamDir,'messages.jsonl'));messagesRevision=st.size+':'+st.mtimeMs;messages=fs.readFileSync(path.join(c.teamDir,'messages.jsonl'),'utf8').trim().split('\n').slice(-300).flatMap(x=>{try{return[JSON.parse(x)];}catch{return[];}});}catch(e){if(e.code!=='ENOENT')throw e;}
+    let messages=[],messagesRevision='empty';try{const messageFile=path.join(c.teamDir,'messages.jsonl');const st=fs.statSync(messageFile);messagesRevision=st.size+':'+st.mtimeMs;messages=tailLines(messageFile,300).flatMap(x=>{try{return[JSON.parse(x)];}catch{return[];}});}catch(e){if(e.code!=='ENOENT')throw e;}
     let terminals=[],coreError=null,coordinatorMissing=false;
     if(control?.terminal && /^t[a-z0-9]+$/.test(control.terminal)){
       try{
@@ -310,9 +348,13 @@ export function createServer(config) {
       terminals:terminalViews,coreError,appOpen,backendMode:config.headless?'background':'desktop',drive:{...storageStatus(config),archive:archiveStatus(c)},csrfToken:csrf,host:os.hostname(),...(timeline?{timeline}:{})};
   };
   const contentTypes={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.webmanifest':'application/manifest+json'};
+  const readStatic=createStaticFileCache();
   const streams=new Set();
   // Share bounded metadata scans between SSE clients of the same project.
-  // Native filesystem notifications can omit rapid directory/file creation on macOS.
+  // Native filesystem notifications can omit rapid directory/file creation on macOS,
+  // so the poller below is a backup: fs.watch is the primary signal on both
+  // platforms, but the backup stays at 1s on macOS where watch gaps are a
+  // known issue, and relaxes to 5s on Linux where inotify is reliable.
   const updateStamps=new Map();
   function updateStamp(c,p){
     const dirs=p.chats.map(entry=>entry.id==='legacy'?c.teamBase:path.join(c.teamBase,'conversations',entry.id));
@@ -352,7 +394,7 @@ export function createServer(config) {
     res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache, no-transform','X-Accel-Buffering':'no'});
     res.flushHeaders();res.setTimeout(0);streams.add(stop);res.on('close',stop);
     let lastStamp=updateStamp(c,p);
-    poller=setInterval(()=>{const stamp=updateStamp(c,p);if(stamp!==lastStamp){lastStamp=stamp;changed();}},1000);poller.unref();
+    poller=setInterval(()=>{const stamp=updateStamp(c,p);if(stamp!==lastStamp){lastStamp=stamp;changed();}},process.platform==='darwin'?1000:5000);poller.unref();
     send('ready');heartbeat=setInterval(()=>{if(!closed)res.write(': heartbeat\n\n');},15000);heartbeat.unref();
   }
   const server=http.createServer(async(req,res)=>{
@@ -529,7 +571,7 @@ export function createServer(config) {
       }
       if(req.method==='GET'&&['/','/index.html','/style.css','/app.js','/client.mjs','/format.mjs','/viewport.mjs','/activity.mjs','/message-list.mjs','/tasks.mjs','/sheep.svg','/shepherd.svg','/manifest.webmanifest','/sw.js','/app-icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png'].includes(route)){
         if(url.pathname==='/herdr'){res.writeHead(302,{Location:'/herdr/'});res.end();return;}
-        const name=route==='/'?'index.html':route.slice(1);res.writeHead(200,{'Content-Type':contentTypes[path.extname(name)]});res.end(fs.readFileSync(path.join(root,name)));return;
+        const name=route==='/'?'index.html':route.slice(1);res.writeHead(200,{'Content-Type':contentTypes[path.extname(name)]});res.end(readStatic(path.join(root,name)));return;
       }
       throw failure('找不到頁面。',404);
     }catch(e){json(e.status||400,{error:e.status?e.message:'操作失敗，請重新整理或查看主機紀錄。'});}

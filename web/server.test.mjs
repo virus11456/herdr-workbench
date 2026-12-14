@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import path from 'node:path';import os from 'node:os';
 import {saveRoster,context} from '../team-runtime.mjs';
 import {createECDH,createHash,randomBytes,randomUUID} from 'node:crypto';
-import {createServer} from './server.mjs';
+import {createServer,createStaticFileCache} from './server.mjs';
 
 test('live updates require authenticated registered scope and recover missing filesystem events without message content',async t=>{
  const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'herdr-events-'))),app=path.join(dir,'app'),folder=path.join(dir,'project');
@@ -21,7 +21,7 @@ test('live updates require authenticated registered scope and recover missing fi
  const response=await fetch(route,{headers:identity,signal:abort.signal});assert.match(response.headers.get('content-type'),/text\/event-stream/);
  const reader=response.body.getReader(),decoder=new TextDecoder();let data=decoder.decode((await reader.read()).value);assert(data.includes('event: ready'));
  fs.mkdirSync(c.teamDir,{recursive:true});fs.appendFileSync(path.join(c.teamDir,'messages.jsonl'),'PRIVATE-MESSAGE-CONTENT\n');
- const timeout=setTimeout(()=>abort.abort(),3000);
+ const timeout=setTimeout(()=>abort.abort(),process.platform==='darwin'?3000:8000);
  while(!data.includes('event: change'))data+=decoder.decode((await reader.read()).value);
  clearTimeout(timeout);assert(!data.includes('PRIVATE-MESSAGE-CONTENT'));await reader.cancel();
 });
@@ -420,4 +420,89 @@ test('moving project files keeps the original URL and private conversation ident
 
 test('state and asset metadata advertise the actual HTML build and safely serve the update client',async t=>{
  const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'herdr-build63-'))),server=createServer({appHome:dir,origin:'https://unit.tail.test',allowedLogin:'owner@example.test',core:()=>{throw Error('No actual agents');}});await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(async()=>{await new Promise(r=>server.close(r));fs.rmSync(dir,{recursive:true,force:true});});const base='http://127.0.0.1:'+server.address().port+'/herdr/',headers={'Tailscale-User-Login':'owner@example.test'},html=await(await fetch(base,{headers})).text(),expected=html.match(/app\.js\?v=([a-z0-9-]+)/)[1],response=await fetch(base+'api/state',{headers}),state=await response.json();assert.equal(state.uiBuild,expected);assert.equal(response.headers.get('x-herdr-ui-build'),expected);assert.equal(response.headers.get('cache-control'),'no-store');const asset=await fetch(base+'client.mjs',{headers});assert.equal(asset.status,200);assert((await asset.text()).includes('createClientUpgrade'));assert.equal((await fetch(base+'config.json',{headers})).status,404);assert.equal((await fetch(base+'client.mjs')).status,403);
+});
+
+test('project list cache reflects on-disk changes on the very next state call',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'herdr-projects-cache-'));
+ const app=path.join(dir,'app'),folder=path.join(dir,'project');
+ fs.mkdirSync(app);fs.mkdirSync(folder);
+ const sharedFile=path.join(app,'shared.json');
+ const writeShared=name=>fs.writeFileSync(sharedFile,JSON.stringify({'team-chat.projects':[{folder,name,chats:[{id:'one'}]}]}));
+ writeShared('Before');
+ const server=createServer({appHome:app,allowedLogin:'owner@example.test',origin:'https://cache.test',core:()=>{throw Error('No agents');}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ t.after(async()=>{await new Promise(resolve=>server.close(resolve));fs.rmSync(dir,{recursive:true,force:true});});
+ const base='http://127.0.0.1:'+server.address().port+'/api/state?chat=one';
+ const headers={'Tailscale-User-Login':'owner@example.test'};
+ const get=async()=>await(await fetch(base,{headers})).json();
+ assert.equal((await get()).projects[0].name,'Before');
+ // A second call with untouched files exercises the cache-hit path.
+ assert.equal((await get()).projects[0].name,'Before');
+ writeShared('After the change');
+ assert.equal((await get()).projects[0].name,'After the change');
+ // Category file changes invalidate too.
+ const id=createHash('sha256').update(folder).digest('hex').slice(0,20);
+ fs.mkdirSync(path.join(app,'web'),{recursive:true});
+ fs.writeFileSync(path.join(app,'web','project-categories.json'),JSON.stringify({[id]:'Ops'}));
+ assert.equal((await get()).projects[0].category,'Ops');
+});
+
+test('state serves the last 300 messages of a long log and follows appends to a >2MB transcript',async t=>{
+ const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'herdr-biglog-')));
+ const app=path.join(dir,'app'),folder=path.join(dir,'project');
+ fs.mkdirSync(app);fs.mkdirSync(folder);
+ const chats=[{id:'big',title:'Big'},{id:'small',title:'Small'}];
+ fs.writeFileSync(path.join(app,'shared.json'),JSON.stringify({'team-chat.projects':[{folder,name:'Biglog',agentWorkspace:true,chats}]}));
+ saveRoster(context(folder,null),[
+  {id:'starter',name:'領頭羊',provider:'claude',level:'worker'},
+  {id:'engineer',name:'工程師',provider:'codex',level:'worker'}
+ ]);
+ const scope=chat=>context(folder,null,null,chat);
+ const bigFile=()=>path.join(scope('big').teamDir,'messages.jsonl');
+ const smallFile=()=>path.join(scope('small').teamDir,'messages.jsonl');
+ for(const chat of ['big','small'])fs.mkdirSync(scope(chat).teamDir,{recursive:true});
+ const reply=(target,at,text)=>JSON.stringify({kind:'reply',time:at,direct:true,target,text});
+ // big: >2MB of delivery padding plus an engineer reply at 10:00 and 1000 numbered rows.
+ const pad=JSON.stringify({kind:'delivery',delivery:'sent',messageId:'pad',text:'p'.repeat(800)});
+ const bigRows=[reply('engineer','2026-11-21T10:00:00Z','engineer early')];
+ for(let i=0;i<2900;i++)bigRows.push(pad);
+ for(let i=0;i<1000;i++)bigRows.push(JSON.stringify({kind:'user',time:'2026-11-21T09:00:00Z',text:'row '+i,messageId:'r'+i}));
+ fs.writeFileSync(bigFile(),bigRows.join('\n')+'\n');
+ assert(fs.statSync(bigFile()).size>2*1024*1024);
+ fs.writeFileSync(smallFile(),reply('engineer','2026-11-21T11:00:00Z','engineer small')+'\n');
+ const server=createServer({appHome:app,allowedLogin:'owner@example.test',origin:'https://biglog.test',core:()=>{throw Error('No agents');}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ t.after(async()=>{await new Promise(resolve=>server.close(resolve));fs.rmSync(dir,{recursive:true,force:true});});
+ const base='http://127.0.0.1:'+server.address().port+'/api/state?';
+ const headers={'Tailscale-User-Login':'owner@example.test'};
+ const state=async q=>await(await fetch(base+q,{headers})).json();
+ const picked=await state('chat=big');
+ assert.equal(picked.messages.length,300);
+ assert.equal(picked.messages[0].text,'row 700');
+ assert.equal(picked.messages.at(-1).text,'row 999');
+ assert.equal((await state('latest=1&agent=engineer')).chat,'small');
+ // Appending to the >2MB file must be reflected on the next call (stat version invalidation).
+ fs.appendFileSync(bigFile(),reply('engineer','2026-11-21T12:00:00Z','engineer latest')+'\n');
+ assert.equal((await state('latest=1&agent=engineer')).chat,'big');
+ const after=await state('chat=big');
+ assert.equal(after.messages.at(-1).text,'engineer latest');
+});
+
+test('static file cache serves current bytes and invalidates on change',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'herdr-static-cache-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const file=path.join(dir,'asset.js');
+ const read=createStaticFileCache();
+ fs.writeFileSync(file,'one');
+ assert.equal(read(file).toString(),'one');
+ assert.equal(read(file).toString(),'one');
+ fs.writeFileSync(file,'two with different length');
+ assert.equal(read(file).toString(),'two with different length');
+ // Files above the byte cap are never cached: even a same-size rewrite is served fresh.
+ const small=createStaticFileCache({maxBytes:4});
+ fs.writeFileSync(file,'0123456789');
+ assert.equal(small(file).toString(),'0123456789');
+ fs.writeFileSync(file,'9876543210');
+ assert.equal(small(file).toString(),'9876543210');
+ assert.throws(()=>read(path.join(dir,'missing.js')),e=>e.code==='ENOENT');
 });
