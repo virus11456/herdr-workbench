@@ -1,4 +1,5 @@
 import {processLock} from './process-lock.mjs';
+import {fileContains} from './jsonl.mjs';
 import {idleProcessTree,inspectTerminalProcesses,automaticIdleBaseline} from './process-tree.mjs';
 import {verifiedLegacyWorker,workerProvider,workerPublicReports} from './worker-chat.mjs';
 import {agentPolicyPrompt,requestSkill,decideSkill,skillRequests,reviewNewRole} from './agent-policy.mjs';
@@ -217,7 +218,11 @@ export function reconcileWorkerMembers(c){
 
 function appendWorkerReport(c,report,agent){
  const key=createHash('sha256').update(JSON.stringify([report.terminal,report.reportId||[report.time,report.text]])).digest('hex'),file=path.join(c.teamDir,'messages.jsonl');
- if(fs.existsSync(file)&&fs.readFileSync(file,'utf8').split('\n').some(line=>{try{return JSON.parse(line).workerReportKey===key;}catch{return false;}}))return;
+ // Dedup must stay exact over the whole history, so this still scans the
+ // full file — but on raw bytes: workerReportKey is only ever written by
+ // this function via JSON.stringify, so the serialized fragment cannot
+ // occur inside a string value and no per-line parse is needed.
+ if(fs.existsSync(file)&&fileContains(file,'"workerReportKey":"'+key+'"'))return;
  fs.appendFileSync(file,JSON.stringify({...report,kind:'reply',direct:true,target:agent.id,agentId:agent.id,role:agent.name,workerReportKey:key})+'\n',{mode:0o600});
 }
 export function mirrorWorkerReport(c,report){return withState(c,()=>{
