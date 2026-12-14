@@ -158,6 +158,14 @@ node setup-linux.mjs --origin https://your-host.your-tailnet.ts.net --login owne
 - `setup-linux.mjs` 產生的 systemd 單元（web 與 queue）改為原生寫入 `Environment=HOME=<安裝 home>`（與部署路徑同一個 home），不再依賴 drop-in；單元測試斷言兩支單元都含此行。
 - `verify-host.mjs` 新增檢查（web／queue 各一項）：以 `systemctl show` 回報的服務有效環境為判準，`HOME` 不是安裝 home 時判失敗。已以暫時性 fixture 單元驗證：無 `HOME`、錯誤 `HOME` 時判失敗，正確 `HOME` 時通過。
 
+第四批（韌性批）：
+
+- 背景：本機是會被部署取代的雲端 VM（Claude CLI 曾因此被清除）；家目錄會保留，但 systemd 單元、logrotate 與系統路徑的檔案不在其中。目標是主機替換後幾分鐘內可復原，並能立即盤點登入狀態。
+- 新增 `host-snapshot.mjs`（主機狀態快照／還原）：快照存於 `~/.config/herdr-workbench/snapshots/<時間戳>/`，含 manifest（JSON）、systemd 單元（含當下存在的 drop-in）與 logrotate 設定的副本、服務設定（`service.json`／`web/config.json`）副本、部署檔案清單，以及 CLI 清單（名稱、偵測版本、官方安裝指令）。還原支援 `--dry-run` 預覽且冪等：寫回單元與 logrotate（覆寫前先備份至 `backups/restore-<時間戳>/`）→ 呼叫 `setup-linux.mjs` 重新部署 → 重啟兩支服務 → 自動跑 `verify-host.mjs` 與登入盤點作為驗證段並彙總。服務設定只在缺失時寫回；已存在且與快照不同者保留現行版本，不覆寫。
+- 新增 `agent-status.mjs`（代理登入盤點）：唯讀列出 `hc`／`claude`／`codex`／`mcode`／`agy` 的已安裝、版本與登入狀態。`claude`／`codex` 以各自的唯讀 status 指令判定（`codex login status` 的輸出在 stderr，標準輸出與錯誤輸出都讀）；`mcode`／`agy` 沒有唯讀 status 指令，以其憑證存放處的存在與否推定，判準在輸出中註明。
+- 紅線：快照與盤點都不讀取、不複製、不雜湊任何憑證或 token 內容，憑證存放處只記存在與否；登入狀態只記錄 CLI 自己回報的公開識別資訊（帳號、方案、登入方式）。
+- 全套測試 290 項（289 過、1 略過）。
+
 ### Google Drive 與儲存
 
 主機安裝 Google Drive 桌面版，親自登入並選擇串流檔案。在 PWA「設定 → 連線與儲存」查看狀態、指定主機的 Drive 專案資料夾；也能重新執行 `node setup.mjs --drive-root "<Finder 核對的串流資料夾>"`。
