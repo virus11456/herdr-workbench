@@ -1,4 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
+import {tickIdle,nextQueueDelay,createStatusWriter,QUEUE_BASE_MS,QUEUE_MAX_MS,STATUS_HEARTBEAT_MS} from './background.mjs';
 import {context,saveRoster,roster,enqueueChat,drainChats,setCoordinatorName,coordinatorProfile,captureReply,retryStartup,register} from './team-runtime.mjs';
 import {deploymentPlan,applyDeployment,mergeProjects} from './setup.mjs';
 function fixture(t){const root=fs.mkdtempSync(path.join(os.tmpdir(),'workbench-headless-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));const project=path.join(root,"project space's");fs.mkdirSync(project);return{root,project};}
@@ -134,4 +135,64 @@ test('a saved Codex preference waits for the Claude owner and its active workers
  const control=JSON.parse(fs.readFileSync(controlFile));assert.equal(control.role,'codex');assert.equal(control.sessionId,'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
  assert.equal(drainChats(c).sent,1);assert(fs.readFileSync(messages,'utf8').startsWith(before));
  assert.equal(calls.filter(args=>args[0]==='run').length,1);assert.equal(calls.filter(args=>args[0]==='send').length,1);
+});
+
+test('queue delay backs off while every queue is idle and resets on any work',()=>{
+ assert.equal(QUEUE_BASE_MS,1500);assert.equal(QUEUE_MAX_MS,15000);
+ let delayMs=QUEUE_BASE_MS;const sequence=[];
+ for(let n=0;n<6;n++){delayMs=nextQueueDelay(delayMs,true);sequence.push(delayMs);}
+ assert.deepEqual(sequence,[3000,6000,12000,15000,15000,15000]);
+ assert.equal(nextQueueDelay(15000,false),QUEUE_BASE_MS);
+ assert.equal(nextQueueDelay(6000,false),QUEUE_BASE_MS);
+ const quiet={chat:'c',recovery:{recovered:0},delivered:0,errors:[],requestsProcessed:0,registrations:[],directQueue:{sent:0},collaborationQueue:{sent:0},chatQueue:{sent:0,pending:0}};
+ assert.equal(tickIdle([]),true);
+ assert.equal(tickIdle([{folder:'/p',ok:true,conversations:[quiet]}]),true);
+ assert.equal(tickIdle([{folder:'/p',ok:true,conversations:[{...quiet,chatQueue:{sent:0,pending:1}}]}]),false);
+ assert.equal(tickIdle([{folder:'/p',ok:true,conversations:[{...quiet,chatQueue:{sent:1,pending:0}}]}]),false);
+ assert.equal(tickIdle([{folder:'/p',ok:true,conversations:[{...quiet,delivered:1}]}]),false);
+ assert.equal(tickIdle([{folder:'/p',ok:true,conversations:[{...quiet,recovery:{recovered:1}}]}]),false);
+ assert.equal(tickIdle([{folder:'/p',ok:true,conversations:[{...quiet,errors:['boom']}]}]),false);
+ assert.equal(tickIdle([{folder:'/p',ok:false,error:'down'}]),false);
+});
+
+test('blocked work the sent counters cannot see keeps the queue at the base delay',()=>{
+ const quiet={chat:'c',recovery:{recovered:0},delivered:0,errors:[],requestsProcessed:0,registrations:[],directQueue:{sent:0},collaborationQueue:{sent:0},chatQueue:{sent:0,pending:0}};
+ const wrap=(conversation,extra={})=>[{folder:'/p',ok:true,conversations:[conversation],...extra}];
+ assert.equal(tickIdle(wrap(quiet)),true);
+ // Direct delivery is locked: nothing was sent, but the queue file still waits.
+ assert.equal(tickIdle(wrap({...quiet,directQueue:{sent:0,reason:'delivery_locked'}})),false);
+ // A direct session is still starting; its queued message has not gone out.
+ assert.equal(tickIdle(wrap({...quiet,directQueue:{sent:0,started:'tunitagent'}})),false);
+ // A review job exists but its source agent was busy, so nobody was notified.
+ assert.equal(tickIdle(wrap({...quiet,collaborationQueue:{sent:0,pending:1}})),false);
+ // The chat drain could not take the delivery lock, so it returned before
+ // reading the queue directory: no pending count, but messages may wait.
+ assert.equal(tickIdle(wrap({...quiet,chatQueue:{sent:0,reason:'delivery_locked'}})),false);
+ // The collaboration drain hit the same lock and likewise reports no pending.
+ assert.equal(tickIdle(wrap({...quiet,collaborationQueue:{sent:0,reason:'delivery_locked'}})),false);
+ // Reply recovery stopped early because the coordinator was not idle.
+ assert.equal(tickIdle(wrap({...quiet,recovery:{recovered:0,reason:'coordinator_not_idle'}})),false);
+ // Archiving failed even though the tick itself reported ok.
+ assert.equal(tickIdle(wrap(quiet,{archive:{status:'error',message:'boom'}})),false);
+ assert.equal(tickIdle(wrap(quiet,{archive:{status:'not_configured'}})),true);
+ for(const blocked of [wrap({...quiet,directQueue:{sent:0,reason:'delivery_locked'}}),wrap({...quiet,directQueue:{sent:0,started:'tunitagent'}}),wrap({...quiet,collaborationQueue:{sent:0,pending:2}}),wrap({...quiet,chatQueue:{sent:0,reason:'delivery_locked'}}),wrap({...quiet,collaborationQueue:{sent:0,reason:'delivery_locked'}}),wrap(quiet,{archive:{status:'error'}})])
+  assert.equal(nextQueueDelay(QUEUE_MAX_MS,tickIdle(blocked)),QUEUE_BASE_MS);
+});
+
+test('status writer writes on change, throttles repeats, and heartbeats under the liveness limit',t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'workbench-status-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const file=path.join(root,'service-status.json');let now=1000000;const writer=createStatusWriter(file,{now:()=>now,pid:4242});
+ const results=[{folder:'/p',ok:true,conversations:[]}];
+ assert.equal(STATUS_HEARTBEAT_MS,60000);assert(STATUS_HEARTBEAT_MS<180000);
+ assert.equal(writer.update(results),true);
+ let saved=JSON.parse(fs.readFileSync(file,'utf8'));assert.equal(saved.time,1000000);assert.equal(saved.pid,4242);assert.deepEqual(saved.results,results);
+ now+=30000;assert.equal(writer.update(results),false);
+ assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).time,1000000);
+ now+=29999;assert.equal(writer.update(results),false);
+ now+=1;assert.equal(writer.update(results),true);
+ assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).time,1060000);
+ now+=1000;const changed=[{folder:'/p',ok:false,error:'down'}];
+ assert.equal(writer.update(changed),true);
+ saved=JSON.parse(fs.readFileSync(file,'utf8'));assert.equal(saved.time,1061000);assert.deepEqual(saved.results,changed);
+ writer.stop();saved=JSON.parse(fs.readFileSync(file,'utf8'));assert.equal(saved.stopped,true);assert.equal(saved.pid,4242);
 });
