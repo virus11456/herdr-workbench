@@ -21,9 +21,11 @@ function conversationIdle(conversation){
  // Work the sent counters cannot see is still work: a reply recovery that
  // stopped early (reason), a blocked direct delivery (reason), a direct
  // session still starting (started), review jobs not yet notified
- // (collaboration pending), and chat or collaboration drains stopped by the
- // delivery lock (reason, with no pending count) must keep the loop at the
- // base delay.
+ // (collaboration pending), and a chat drain stopped by the delivery lock
+ // (reason, with no pending count) must keep the loop at the base delay.
+ // The collaboration reason check below is only a defensive guard: today
+ // sendCollaboration takes no delivery lock and returns just
+ // {sent, pending}, so it never sets a reason.
  if(conversation.recovery?.reason)return false;
  if(conversation.directQueue?.reason||conversation.directQueue?.started)return false;
  if(conversation.chatQueue?.reason||conversation.collaborationQueue?.reason)return false;
