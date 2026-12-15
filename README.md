@@ -166,6 +166,13 @@ node setup-linux.mjs --origin https://your-host.your-tailnet.ts.net --login owne
 - 紅線：快照與盤點都不讀取、不複製、不雜湊任何憑證或 token 內容，憑證存放處只記存在與否；登入狀態只記錄 CLI 自己回報的公開識別資訊（帳號、方案、登入方式）。
 - 全套測試 290 項（289 過、1 略過）。
 
+第五批（解析與測試硬化）：
+
+- `verify-host.mjs` 的 `HOME` 判讀改用新模組 `systemd-env.mjs` 的逐 token 解析：引號段不切分 token、變數名只在 token 開頭才算數，因此 `MSG="see HOME=/x"` 這類「其他變數引號值內含 `HOME=` 字串」的形狀不再假陽性；判準維持與 `os.homedir()` 嚴格相等、重複指派以最後值為準。解析函式附已提交單元測試，涵蓋首位／中段 token、缺失、近似路徑、名尾陷阱（`XHOME=`）、引號內嵌、重複指派與引號值。
+- `host-snapshot.mjs` 的 manifest 防洩漏測試擴充：鍵名 denylist 擴大（`content`／`token`／`data`／`secret`／`password`／`credential` 等，精確比對，`credentialsPresent` 不誤傷），並對 manifest 全部字串值掃描秘密樣式（`sk-ant-`、`sk-proj-`、`refresh_token`、`access_token`、`PRIVATE KEY`）；變異測試自證：注入未知鍵（`data:'planted-secret'`）、巢狀載體鍵與秘密形狀的值都會使測試失敗（第四批審查的變異案例自此被咬住）。
+- `agent-status.mjs` 的 claude 解析改穩健：合併輸出（stdout＋stderr）先以新的 `extractJsonObject` 擷取第一個平衡且字串感知（字串內的括號不算）的 JSON 物件再 parse，JSON 前後的 stderr 雜訊不再使判讀變「未知」；codex 解析維持 fail-safe 語意不動（判讀行不在首行時回未知，不假報已登入），並有測試釘住。
+- 全套測試 306 項（305 過、1 略過）。
+
 ### Google Drive 與儲存
 
 主機安裝 Google Drive 桌面版，親自登入並選擇串流檔案。在 PWA「設定 → 連線與儲存」查看狀態、指定主機的 Drive 專案資料夾；也能重新執行 `node setup.mjs --drive-root "<Finder 核對的串流資料夾>"`。

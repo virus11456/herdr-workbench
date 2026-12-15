@@ -18,6 +18,29 @@ const fixtureManifest=()=>buildManifest({
  credentialsPresent:[{cli:'claude',path:'/home/unit/.claude/.credentials.json',present:true}],
 });
 
+// Key names that must never appear anywhere in a manifest, however deeply
+// nested: they are the shapes credential material would travel under. The
+// match is exact (case-insensitive) so the legitimate `credentialsPresent`
+// section — whose entries are separately pinned to {cli, path, present} —
+// is not a hit.
+const DENIED_MANIFEST_KEYS=new Set(['content','token','data','secret','password','credential','credentials','passwd','apikey','api_key','api-key','access_token','refresh_token','auth_token','client_secret','secret_key','session_token','private_key','privatekey']);
+// Substrings that mark a string value as credential material wherever it
+// sits (a version field, an account field, a note — position is irrelevant).
+const SECRET_VALUE_MARKERS=['sk-ant-','sk-proj-','refresh_token','access_token','PRIVATE KEY'];
+const assertManifestCarriesNoSecrets=manifest=>{
+ const walk=(value,path='')=>{
+  if(typeof value==='string'){
+   for(const marker of SECRET_VALUE_MARKERS)assert.ok(!value.includes(marker),'secret-like value at '+(path||'/'));
+   return;
+  }
+  if(value&&typeof value==='object')for(const [key,child] of Object.entries(value)){
+   assert.ok(!DENIED_MANIFEST_KEYS.has(key.toLowerCase()),'denied key at '+path+'/'+key);
+   walk(child,path+'/'+key);
+  }
+ };
+ walk(manifest);
+};
+
 test('buildManifest assembles the snapshot sections with hashes only',()=>{
  const manifest=fixtureManifest();
  assert.equal(manifest.format,SNAPSHOT_FORMAT);
@@ -32,14 +55,24 @@ test('buildManifest never carries file contents or credential material',()=>{
  const manifest=fixtureManifest();
  // Credential records are exactly {cli, path, present} — nothing else can leak.
  assert.deepEqual(Object.keys(manifest.credentialsPresent[0]).sort(),['cli','path','present']);
- const walk=(value,path='')=>{
-  if(value&&typeof value==='object')for(const [key,child] of Object.entries(value)){
-   assert.notEqual(key,'content',path+'/'+key);
-   assert.notEqual(key,'token',path+'/'+key);
-   walk(child,path+'/'+key);
-  }
- };
- walk(manifest);
+ assertManifestCarriesNoSecrets(manifest);
+});
+test('manifest leak check rejects injected keys that could carry secrets',()=>{
+ const manifest=fixtureManifest();
+ // An unknown top-level key (the batch-4 review mutation) must fail.
+ assert.throws(()=>assertManifestCarriesNoSecrets({...manifest,data:'planted-secret'}),/denied key/);
+ // So must a carrier key smuggled into a nested record.
+ const nested=structuredClone(manifest);
+ nested.credentialsPresent[0].access_token='planted';
+ assert.throws(()=>assertManifestCarriesNoSecrets(nested),/denied key/);
+});
+test('manifest leak check rejects secret-shaped string values anywhere',()=>{
+ const byMarker=structuredClone(fixtureManifest());
+ byMarker.clis[0].version='sk-ant-api03-planted';
+ assert.throws(()=>assertManifestCarriesNoSecrets(byMarker),/secret-like value/);
+ const byWord=structuredClone(fixtureManifest());
+ byWord.limits='this note mentions a refresh_token value';
+ assert.throws(()=>assertManifestCarriesNoSecrets(byWord),/secret-like value/);
 });
 test('planRestore writes changed and missing files, skips identical ones',()=>{
  const manifest=fixtureManifest();
