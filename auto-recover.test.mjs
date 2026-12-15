@@ -157,3 +157,73 @@ test('runAutoRecover: dry-run reports the recovery decision without executing it
  assert.deepEqual(calls.restore,[]);
  assert.equal(calls.install,0);
 });
+
+test('evaluateState: well-formed probes are marked determinate',()=>{
+ assert.equal(evaluateState(healthyProbe()).indeterminate,false);
+ assert.equal(evaluateState(replacedProbe()).indeterminate,false);
+ const logout={verify:healthyVerify,tools:healthyTools.map(t=>t.name==='agy'?{...t,loggedIn:false}:t),units:allUnits};
+ assert.equal(evaluateState(logout).indeterminate,false);
+});
+test('evaluateState: malformed probe data never throws and is indeterminate alert-only',()=>{
+ const malformed=[
+  null,
+  undefined,
+  'junk',
+  42,
+  [],
+  {},
+  {verify:healthyVerify,tools:[],units:allUnits},
+  {verify:healthyVerify,tools:healthyTools.filter(t=>t.name!=='claude'),units:allUnits},
+  {verify:healthyVerify,tools:healthyTools.filter(t=>t.name!=='codex'),units:allUnits},
+  {verify:healthyVerify,tools:[...healthyTools,null],units:allUnits},
+  {verify:healthyVerify,tools:'healthyTools',units:allUnits},
+  {verify:healthyVerify,tools:healthyTools,units:{'herdr-workbench-web':true}},
+  {verify:healthyVerify,tools:healthyTools,units:{'herdr-workbench-web':true,'herdr-workbench-queue':'yes'}},
+  {verify:healthyVerify,tools:healthyTools,units:null},
+  {verify:{passed:false,checks:'herdr-workbench-web'},tools:healthyTools,units:allUnits},
+  {verify:{passed:true,checks:[null]},tools:healthyTools,units:allUnits},
+  {verify:'not-a-report',tools:healthyTools,units:allUnits},
+ ];
+ for(const input of malformed){
+  const evaluation=evaluateState(input);
+  assert.equal(evaluation.healthy,false);
+  assert.equal(evaluation.decision,'alert-only');
+  assert.equal(evaluation.indeterminate,true);
+  assert.deepEqual(evaluation.signature,{unitMissing:false,serviceInactive:false,claudeMissing:false});
+ }
+});
+test('runAutoRecover: malformed probes are alert-only and change nothing',()=>{
+ const malformedProbes=[
+  ()=>null,
+  ()=>({verify:healthyVerify,tools:[],units:allUnits}),
+  ()=>({verify:healthyVerify,tools:healthyTools.filter(t=>t.name!=='claude'),units:allUnits}),
+  ()=>({verify:healthyVerify,tools:healthyTools,units:{'herdr-workbench-web':true}}),
+  ()=>({verify:{passed:false,checks:'oops'},tools:healthyTools,units:allUnits}),
+ ];
+ for(const probe of malformedProbes){
+  const {calls,deps}=fakeDeps([healthyProbe()]);
+  const countingProbe=()=>{calls.probe++;return probe();};
+  const result=runAutoRecover({...deps,probe:countingProbe});
+  assert.equal(result.action,'alert-only');
+  assert.equal(result.evaluation.indeterminate,true);
+  assert.equal(calls.probe,1);
+  assert.equal(calls.latestSnapshot,0);
+  assert.deepEqual(calls.restore,[]);
+  assert.equal(calls.install,0);
+ }
+});
+test('latestSnapshotDir ignores directories that are not snapshot timestamps',()=>{
+ const fsImpl={readdirSync:()=>[
+  {name:'2026-01-01T00-00-00.000Z-aaaa',isDirectory:()=>true},
+  {name:'2026-01-03T00-00-00.000Z-cccc',isDirectory:()=>true},
+  {name:'zzz-misc',isDirectory:()=>true},
+  {name:'backup-2026',isDirectory:()=>true},
+  {name:'2026-01-04T00-00-00.000Z-dddd',isDirectory:()=>false},
+ ]};
+ assert.equal(latestSnapshotDir('/snap',fsImpl),'/snap/2026-01-03T00-00-00.000Z-cccc');
+ const junkOnly={readdirSync:()=>[
+  {name:'zzz-misc',isDirectory:()=>true},
+  {name:'random',isDirectory:()=>true},
+ ]};
+ assert.equal(latestSnapshotDir('/snap',junkOnly),null);
+});

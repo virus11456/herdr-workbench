@@ -13,7 +13,8 @@
 //
 // Anything else (for example a CLI that is merely logged out) is reported
 // as alert-only and never touched: login state is the owner's to fix, and
-// no OAuth flow is ever started here. Credential contents are never read;
+// no OAuth flow is ever started here. Malformed probe data is treated the
+// same way — an indeterminate verdict that can only alert, never act. Credential contents are never read;
 // the probes only reuse the read-only inventories above. Restore uses only
 // snapshot directories already on this host. The run is idempotent: on a
 // healthy host it is a read-only no-op, and --dry-run never changes state.
@@ -35,7 +36,42 @@ export const snapshotsDir=()=>path.join(appHome(),'snapshots');
 // Pure decision logic, fed with probe data so tests never touch the real
 // host: verify is the parsed verify-host report (null when the probe itself
 // failed), tools the agent-status entries, units a {service: exists} map.
-export function evaluateState({verify,tools,units}={}){
+//
+// The function is total: malformed probe data (wrong types, an empty or
+// incomplete tools list, missing unit keys, a non-array checks list, ...)
+// never throws and never counts as a replacement signature. It yields a
+// distinct indeterminate verdict — decision 'alert-only' with
+// indeterminate: true — so a garbled probe can only ever raise a human
+// alert, never trigger a restore or a reinstall. Well-formed data keeps
+// the exact verdicts it has always produced (indeterminate: false).
+const isRecord=v=>typeof v==='object'&&v!==null&&!Array.isArray(v);
+// A verify report is usable when it is absent (the probe itself failed) or
+// a report object whose checks, when present, are an array of entries.
+const verifyUsable=verify=>verify===null||verify===undefined||
+ (isRecord(verify)&&(verify.checks===undefined||
+  (Array.isArray(verify.checks)&&verify.checks.every(isRecord))));
+function probeWellFormed({verify,tools,units}){
+ if(!verifyUsable(verify))return false;
+ if(!Array.isArray(tools)||tools.length===0||!tools.every(isRecord))return false;
+ const names=new Set(tools.map(t=>t.name));
+ if(!AGENT_CLIS.every(name=>names.has(name)))return false;
+ if(!isRecord(units))return false;
+ return SERVICES.every(name=>typeof units[name]==='boolean');
+}
+export function evaluateState(input){
+ if(!isRecord(input)||!probeWellFormed(input)){
+  const rawVerify=isRecord(input)?input.verify:undefined;
+  return {
+   healthy:false,
+   verifyAvailable:rawVerify!==null&&rawVerify!==undefined&&verifyUsable(rawVerify),
+   decision:'alert-only',
+   indeterminate:true,
+   signature:{unitMissing:false,serviceInactive:false,claudeMissing:false},
+   failedChecks:[],
+   loggedOut:[],
+  };
+ }
+ const {verify,tools,units}=input;
  const failedChecks=(verify?.checks||[]).filter(c=>!c.passed).map(c=>c.name);
  const byName=new Map((tools||[]).map(t=>[t.name,t]));
  const signature={
@@ -53,18 +89,23 @@ export function evaluateState({verify,tools,units}={}){
   healthy,
   verifyAvailable:!!verify,
   decision:healthy?'none':(matched?'recover':'alert-only'),
+  indeterminate:false,
   signature,
   failedChecks,
   loggedOut:AGENT_CLIS.filter(name=>{const t=byName.get(name);return t?.installed===true&&t?.loggedIn!==true;}),
  };
 }
 
-// Snapshot directories are timestamp-named, so the lexicographically last
-// directory is the newest. Returns null when none exists.
+// Snapshot directories are timestamp-named (host-snapshot's stamp:
+// 2026-12-15T08-16-31.729Z-d4322123), so among the directories that match
+// that shape the lexicographically last one is the newest. Anything else
+// that lands in the store is ignored, never selected. Returns null when no
+// snapshot-shaped directory exists.
+const SNAPSHOT_NAME=/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z-.+$/;
 export function latestSnapshotDir(dir,fsImpl=fs){
  let entries;
  try{entries=fsImpl.readdirSync(dir,{withFileTypes:true});}catch{return null;}
- const names=entries.filter(e=>e.isDirectory()).map(e=>e.name).sort();
+ const names=entries.filter(e=>e.isDirectory()&&SNAPSHOT_NAME.test(e.name)).map(e=>e.name).sort();
  return names.length?path.join(dir,names[names.length-1]):null;
 }
 
