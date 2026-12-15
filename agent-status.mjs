@@ -33,8 +33,37 @@ export function parseVersionOutput(text){
 // Only public identity fields the CLI itself reports are surfaced (account
 // email, plan, auth method). Token material is never part of status output
 // and is never copied into the inventory.
+// `claude auth status` prints a single JSON object, but the status probe
+// merges stdout and stderr, so warning noise may surround the object and a
+// plain JSON.parse of the merged text fails. Extract the first balanced
+// JSON object (string-aware, so braces inside string values do not end it
+// early) and parse that; a candidate that does not parse is skipped in
+// favour of the next '{'. Returns null when no candidate parses.
+export function extractJsonObject(text){
+ const source=String(text??'');
+ for(let start=source.indexOf('{');start!==-1;start=source.indexOf('{',start+1)){
+  let depth=0,inString=false,escaped=false;
+  for(let i=start;i<source.length;i++){
+   const ch=source[i];
+   if(inString){
+    if(escaped)escaped=false;
+    else if(ch==='\\')escaped=true;
+    else if(ch==='"')inString=false;
+    continue;
+   }
+   if(ch==='"')inString=true;
+   else if(ch==='{')depth++;
+   else if(ch==='}'){
+    depth--;
+    if(depth===0){try{return JSON.parse(source.slice(start,i+1));}catch{break;}}
+   }
+  }
+ }
+ return null;
+}
 export function parseClaudeAuthStatus(text){
- let data;try{data=JSON.parse(text);}catch{return{loggedIn:null,detail:'claude auth status did not return JSON.'};}
+ const data=extractJsonObject(text);
+ if(!data)return{loggedIn:null,detail:'claude auth status did not return JSON.'};
  if(typeof data?.loggedIn!=='boolean')return{loggedIn:null,detail:'claude auth status did not report loggedIn.'};
  const out={loggedIn:data.loggedIn};
  if(data.loggedIn){

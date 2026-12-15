@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {CLI_SPECS,INSTALL_GUIDANCE,parseVersionOutput,parseClaudeAuthStatus,parseCodexLoginStatus,buildCliEntry} from './agent-status.mjs';
+import {CLI_SPECS,INSTALL_GUIDANCE,parseVersionOutput,extractJsonObject,parseClaudeAuthStatus,parseCodexLoginStatus,buildCliEntry} from './agent-status.mjs';
 const spec=name=>CLI_SPECS.find(s=>s.name===name);
 
 test('parseVersionOutput keeps the first line and caps its length',()=>{
@@ -18,6 +18,26 @@ test('parseClaudeAuthStatus reports logged out without identity fields',()=>{
 test('parseClaudeAuthStatus tolerates non-JSON and missing loggedIn',()=>{
  assert.equal(parseClaudeAuthStatus('not json').loggedIn,null);
  assert.equal(parseClaudeAuthStatus(JSON.stringify({authMethod:'claude.ai'})).loggedIn,null);
+});
+test('parseClaudeAuthStatus reads the JSON object through surrounding stderr noise',()=>{
+ const json=JSON.stringify({loggedIn:true,authMethod:'claude.ai',email:'user@example.com',subscriptionType:'max'});
+ const expected={loggedIn:true,account:'user@example.com',plan:'max',authMethod:'claude.ai'};
+ assert.deepEqual(parseClaudeAuthStatus(json+'\nWarning: a thing happened\nAnother noisy line'),expected);
+ assert.deepEqual(parseClaudeAuthStatus('Warning: before the object\n'+json),expected);
+ assert.deepEqual(parseClaudeAuthStatus('note {not json}\n'+json),expected);
+});
+test('parseClaudeAuthStatus is not confused by braces inside JSON string values',()=>{
+ const parsed=parseClaudeAuthStatus(JSON.stringify({loggedIn:true,email:'a{b}@example.com',authMethod:'claude.ai'})+'\ntrailing } noise {');
+ assert.equal(parsed.loggedIn,true);
+ assert.equal(parsed.account,'a{b}@example.com');
+});
+test('extractJsonObject returns null when no balanced object parses',()=>{
+ assert.equal(extractJsonObject('plain text, no braces'),null);
+ assert.equal(extractJsonObject('{unclosed'),null);
+ assert.deepEqual(extractJsonObject('pre {"a":1} post'),{a:1});
+});
+test('parseCodexLoginStatus stays fail-safe: a verdict off the first line is unknown',()=>{
+ assert.equal(parseCodexLoginStatus('unrelated first line\nLogged in using ChatGPT').loggedIn,null);
 });
 test('parseCodexLoginStatus reads the ChatGPT line and the logged-out line',()=>{
  assert.deepEqual(parseCodexLoginStatus('Logged in using ChatGPT\n'),{loggedIn:true,authMethod:'ChatGPT'});

@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {serviceAlive} from './storage.mjs';
+import {homeFromSystemdEnvironment} from './systemd-env.mjs';
 
 // Read-only checks for installation and post-reboot recovery. Never print the
 // private configuration, API responses, credentials or conversation contents.
@@ -26,10 +27,12 @@ if(process.platform==='linux'){
   // effective environment of the running service (unit + drop-ins merged),
   // which is what the service process actually receives, so it decides the
   // check; the merged unit text from `systemctl cat` only refines the failure
-  // detail (unit not fixed yet vs fixed but service not restarted).
+  // detail (unit not fixed yet vs fixed but service not restarted). HOME is
+  // extracted with the token-aware parser in systemd-env.mjs, so a HOME=
+  // appearing inside another variable's quoted value cannot false-positive.
   try{
    const shown=run('systemctl',['show',name,'-p','Environment']);
-   const serviceHome=shown.replace(/^Environment=/,'').match(/(?:^|\s)HOME=([^\s"]+)/)?.[1];
+   const serviceHome=homeFromSystemdEnvironment(shown.replace(/^Environment=/,''));
    if(serviceHome===os.homedir())check(name+' HOME environment',true);
    else{
     let detail='systemd reports no HOME='+os.homedir()+' for the service; rerun the installer.';
@@ -37,7 +40,7 @@ if(process.platform==='linux'){
      let configured;
      for(const line of run('systemctl',['cat',name]).split('\n')){
       const assignment=line.match(/^Environment=(.*)$/)?.[1];
-      if(assignment!==undefined)configured=assignment===''?undefined:(assignment.match(/(?:^|\s)HOME=([^\s"]+)/)?.[1]??configured);
+      if(assignment!==undefined)configured=assignment===''?undefined:(homeFromSystemdEnvironment(assignment)??configured);
      }
      if(configured===os.homedir())detail='The unit configures HOME='+os.homedir()+' but the running service does not have it; restart the service.';
     }catch{}
