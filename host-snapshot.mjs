@@ -19,6 +19,12 @@
 // restores service config only when it is missing, then redeploys via
 // setup-linux.mjs, restarts both services, and finishes by running
 // verify-host.mjs and agent-status.mjs as the verification section.
+//
+// Refresh keeps the snapshot store current so auto-recovery always restores
+// a recent state: it creates a new snapshot only when the newest one is
+// older than a threshold, then prunes the store back to the newest few.
+// Ages come from the timestamp in each snapshot directory's name, never
+// from filesystem mtimes.
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';
 import {createHash,randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
@@ -134,7 +140,7 @@ function collectHostState(home){
 }
 const stamp=()=>new Date().toISOString().replaceAll(':','-')+'-'+randomUUID().slice(0,8);
 function copyInto(from,to){fs.mkdirSync(path.dirname(to),{recursive:true,mode:0o700});fs.copyFileSync(from,to);}
-function createSnapshot(){
+function writeSnapshot(){
  const home=appHome();
  const manifest=buildManifest({createdAt:new Date().toISOString(),hostname:os.hostname(),platform:process.platform,appHome:home,...collectHostState(home)});
  const dir=path.join(home,'snapshots',stamp());
@@ -146,7 +152,56 @@ function createSnapshot(){
  if(manifest.logrotate.present)copyInto(manifest.logrotate.target,path.join(dir,manifest.logrotate.snapshotPath));
  for(const config of manifest.serviceConfig)if(config.present)copyInto(config.target,path.join(dir,config.snapshotPath));
  fs.writeFileSync(path.join(dir,'manifest.json'),JSON.stringify(manifest,null,2)+'\n',{mode:0o600});
+ return {dir,manifest};
+}
+function createSnapshot(){
+ const {dir,manifest}=writeSnapshot();
  console.log(JSON.stringify({snapshotDir:dir,manifest},null,2));
+}
+// Snapshot directory names carry their creation time (stamp():
+// 2026-12-15T08-16-31.729Z-d4322123). The name pattern and the
+// shape-only acceptance match auto-recover.mjs's latestSnapshotDir
+// filter, so every consumer agrees on what counts as a snapshot.
+export const SNAPSHOT_NAME=/^(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})\.(\d{3})Z-.+$/;
+// Creation time (ms since epoch) encoded in a snapshot directory name,
+// or null when the name is not snapshot-shaped. Parsed from the name
+// itself — mtimes are never consulted, copies can rewrite those.
+export function snapshotNameTime(name){
+ const match=SNAPSHOT_NAME.exec(name);
+ if(!match)return null;
+ return Date.UTC(+match[1],+match[2]-1,+match[3],+match[4],+match[5],+match[6],+match[7]);
+}
+// Snapshot-shaped directory names in `dir`, oldest first (the names sort
+// chronologically). A missing store reads as empty; foreign directories
+// and plain files are invisible here and are therefore never pruned.
+export function listSnapshotDirs(dir,fsImpl=fs){
+ let entries;
+ try{entries=fsImpl.readdirSync(dir,{withFileTypes:true});}catch{return [];}
+ return entries.filter(e=>e.isDirectory()&&SNAPSHOT_NAME.test(e.name)).map(e=>e.name).sort();
+}
+// Refresh orchestration with injectable side effects (deps.create makes
+// the new snapshot, deps.now is the clock), so the branches are
+// unit-testable against fixture stores without touching the real one.
+// A fresh-enough newest snapshot is a pure no-op: nothing is created and
+// nothing is pruned, however many snapshots the store holds. Pruning
+// only ever removes names listSnapshotDirs returned — snapshot-shaped
+// directories — and always keeps the newest `keep` of them.
+export function refreshSnapshots({snapshotsDir,now,maxAgeHours,keep,create,fsImpl=fs}){
+ const names=listSnapshotDirs(snapshotsDir,fsImpl);
+ const latest=names.length?names[names.length-1]:null;
+ if(latest){
+  const ageHours=(now-snapshotNameTime(latest))/3600000;
+  if(ageHours<maxAgeHours)return {refreshed:false,latest:path.join(snapshotsDir,latest),ageHours:Math.round(ageHours*100)/100};
+ }
+ const snapshotDir=create();
+ const after=listSnapshotDirs(snapshotsDir,fsImpl);
+ const excess=after.slice(0,Math.max(0,after.length-Math.max(1,keep)));
+ for(const name of excess)fsImpl.rmSync(path.join(snapshotsDir,name),{recursive:true,force:true});
+ return {refreshed:true,snapshotDir,pruned:excess.length};
+}
+function refreshSnapshot({maxAgeHours,keep}){
+ const result=refreshSnapshots({snapshotsDir:path.join(appHome(),'snapshots'),now:Date.now(),maxAgeHours,keep,create:()=>writeSnapshot().dir});
+ console.log(JSON.stringify(result,null,2));
 }
 function currentHashes(manifest){
  const hashes={};
@@ -199,13 +254,20 @@ function main(){
  const args=process.argv.slice(2);
  const command=args[0];
  if(command==='create'&&args.length===1){createSnapshot();return;}
+ if(command==='refresh'){
+  const option=(flag,fallback)=>{const i=args.indexOf(flag);return i<0?fallback:Number(args[i+1]);};
+  const maxAgeHours=option('--max-age-hours',24),keep=option('--keep',10);
+  if(!Number.isFinite(maxAgeHours)||maxAgeHours<0||!Number.isInteger(keep)||keep<1)throw Error('用法：node host-snapshot.mjs refresh [--max-age-hours 24] [--keep 10]');
+  refreshSnapshot({maxAgeHours,keep});
+  return;
+ }
  if(command==='restore'){
   const dir=args.find((a,i)=>i>0&&!a.startsWith('--'));
   if(!dir)throw Error('用法：node host-snapshot.mjs restore <快照目錄> [--dry-run]');
   restoreSnapshot(path.resolve(dir),{dryRun:args.includes('--dry-run')});
   return;
  }
- console.log('用法：\n  node host-snapshot.mjs create\n  node host-snapshot.mjs restore <快照目錄> [--dry-run]');
+ console.log('用法：\n  node host-snapshot.mjs create\n  node host-snapshot.mjs refresh [--max-age-hours 24] [--keep 10]\n  node host-snapshot.mjs restore <快照目錄> [--dry-run]');
  if(command&&command!=='--help')process.exitCode=1;
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){try{main();}catch(error){console.error(error.message);process.exitCode=1;}}
