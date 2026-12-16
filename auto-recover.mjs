@@ -9,7 +9,11 @@
 // only when the failure carries the replacement signature (a unit file
 // missing, a service not active, or the claude CLI not installed) does it
 // act — restore the newest local snapshot, reinstall claude if it is gone,
-// then probe again and report the outcome as one JSON object.
+// then probe again and report the outcome as one JSON object. The reinstall
+// tries the npm registry first and falls back to the newest sha-verified
+// tarball in the local claude-cache (see claude-cache.mjs) when the registry
+// is unreachable, so a network outage during a replacement cannot stall
+// recovery at the install step.
 //
 // Anything else (for example a CLI that is merely logged out) is reported
 // as alert-only and never touched: login state is the owner's to fix, and
@@ -25,6 +29,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {collectAgentStatus} from './agent-status.mjs';
 import {SERVICES} from './host-snapshot.mjs';
+import {findCachedTarball,cacheDir as claudeCacheDir} from './claude-cache.mjs';
 
 export const UNIT_DIR='/etc/systemd/system';
 export const AGENT_CLIS=['claude','codex','mcode','agy'];
@@ -123,10 +128,13 @@ function defaultProbe(){
 }
 const defaultRestore=dir=>runStep(process.execPath,[path.join(sourceDir,'host-snapshot.mjs'),'restore',dir],300000);
 const defaultInstallClaude=()=>runStep('npm',['install','-g',CLAUDE_PACKAGE],300000);
+const defaultInstallClaudeFromCache=tarball=>runStep('npm',['install','-g',tarball],300000);
+const defaultCachedTarball=()=>findCachedTarball(claudeCacheDir());
 
 // Orchestration with injectable side effects (deps.probe / latestSnapshot /
-// restore / installClaude), so the decision branches are unit-testable
-// without touching systemd, npm or the real snapshot store.
+// restore / installClaude / cachedTarball / installClaudeFromCache), so the
+// decision branches are unit-testable without touching systemd, npm or the
+// real snapshot store.
 export function runAutoRecover(deps={}){
  const dryRun=deps.dryRun===true;
  const probe=deps.probe||defaultProbe;
@@ -141,19 +149,36 @@ export function runAutoRecover(deps={}){
  const restored=restore(snapshotDir);
  if(!restored.ok)return {...base,action:'failed',stage:'restore',snapshotDir,detail:'host-snapshot restore exited with status '+restored.status+'.'};
  let claudeReinstalled=false;
+ let installSource=null;
  if(evaluation.signature.claudeMissing){
   const install=deps.installClaude||defaultInstallClaude;
   const installed=install();
-  if(!installed.ok)return {...base,action:'failed',stage:'install-claude',snapshotDir,detail:'npm install -g '+CLAUDE_PACKAGE+' exited with status '+installed.status+'.'};
-  claudeReinstalled=true;
+  if(installed.ok){
+   claudeReinstalled=true;
+   installSource='registry';
+  }else{
+   // Offline fallback (batch 10): install from the newest cached tarball
+   // whose sha256 still matches its recorded metadata. The finder and the
+   // cache installer are wired in by main() (or injected by tests), so a
+   // bare runAutoRecover call — as in the unit tests — never touches the
+   // real cache directory or a global install.
+   const cached=deps.cachedTarball?deps.cachedTarball():null;
+   const cacheInstalled=cached&&deps.installClaudeFromCache?deps.installClaudeFromCache(cached.path):null;
+   if(cacheInstalled?.ok){
+    claudeReinstalled=true;
+    installSource='cache';
+   }else{
+    return {...base,action:'failed',stage:'install-claude',snapshotDir,installSource,detail:'npm install -g '+CLAUDE_PACKAGE+' exited with status '+installed.status+(cached?' and the cached-tarball install also failed.':' and no usable cached tarball is available.')};
+   }
+  }
  }
  const after=evaluateState(probe());
- if(after.healthy)return {...base,action:'recovered',snapshotDir,claudeReinstalled,verification:{failedChecks:after.failedChecks,loggedOut:after.loggedOut}};
- return {...base,action:'failed',stage:'verify',snapshotDir,claudeReinstalled,detail:'Host still unhealthy after restore'+(claudeReinstalled?' and claude reinstall':'')+'.',verification:{failedChecks:after.failedChecks,loggedOut:after.loggedOut}};
+ if(after.healthy)return {...base,action:'recovered',snapshotDir,claudeReinstalled,installSource,verification:{failedChecks:after.failedChecks,loggedOut:after.loggedOut}};
+ return {...base,action:'failed',stage:'verify',snapshotDir,claudeReinstalled,installSource,detail:'Host still unhealthy after restore'+(claudeReinstalled?' and claude reinstall':'')+'.',verification:{failedChecks:after.failedChecks,loggedOut:after.loggedOut}};
 }
 function main(){
  const args=process.argv.slice(2);
- const result=runAutoRecover({dryRun:args.includes('--dry-run')});
+ const result=runAutoRecover({dryRun:args.includes('--dry-run'),cachedTarball:defaultCachedTarball,installClaudeFromCache:defaultInstallClaudeFromCache});
  console.log(JSON.stringify(result,null,2));
  if(result.action==='failed')process.exitCode=1;
 }
