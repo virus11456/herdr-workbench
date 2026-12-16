@@ -227,3 +227,65 @@ test('latestSnapshotDir ignores directories that are not snapshot timestamps',()
  ]};
  assert.equal(latestSnapshotDir('/snap',junkOnly),null);
 });
+
+// --- offline cache fallback (batch 10): fakes only, no real cache, no npm ---
+function cacheFakeDeps(probes,{registryOk=false,cacheEntry={path:'/fixtures/claude-cache/claude-code-2.1.347.tgz',version:'2.1.347',sha256:'a'.repeat(64)},cacheInstallOk=true}={}){
+ const calls={probe:0,restore:[],install:0,cachedTarball:0,installFromCache:[]};
+ let index=0;
+ const deps={
+  probe:()=>{calls.probe++;return probes[Math.min(index++,probes.length-1)];},
+  latestSnapshot:()=>'/fixtures/snapshots/2026-01-01T00-00-00.000Z-aaaa',
+  restore:dir=>{calls.restore.push(dir);return {ok:true,status:0};},
+  installClaude:()=>{calls.install++;return {ok:registryOk,status:registryOk?0:1};},
+  cachedTarball:()=>{calls.cachedTarball++;return cacheEntry;},
+  installClaudeFromCache:tarball=>{calls.installFromCache.push(tarball);return {ok:cacheInstallOk,status:cacheInstallOk?0:1};},
+ };
+ return {calls,deps};
+}
+test('runAutoRecover: registry success reports installSource registry and never consults the cache',()=>{
+ const {calls,deps}=cacheFakeDeps([replacedProbe(),healthyProbe()],{registryOk:true});
+ const result=runAutoRecover(deps);
+ assert.equal(result.action,'recovered');
+ assert.equal(result.installSource,'registry');
+ assert.equal(result.claudeReinstalled,true);
+ assert.equal(calls.cachedTarball,0);
+ assert.deepEqual(calls.installFromCache,[]);
+});
+test('runAutoRecover: registry failure falls back to the cached tarball',()=>{
+ const {calls,deps}=cacheFakeDeps([replacedProbe(),healthyProbe()]);
+ const result=runAutoRecover(deps);
+ assert.equal(result.action,'recovered');
+ assert.equal(result.installSource,'cache');
+ assert.equal(result.claudeReinstalled,true);
+ assert.equal(calls.install,1);
+ assert.equal(calls.cachedTarball,1);
+ assert.deepEqual(calls.installFromCache,['/fixtures/claude-cache/claude-code-2.1.347.tgz']);
+});
+test('runAutoRecover: no usable cached tarball after a registry failure stays failed at install-claude',()=>{
+ // findCachedTarball yields null both when the cache is empty and when
+ // the newest tarball's sha256 mismatches its metadata (see
+ // claude-cache.test.mjs); either way nothing may be installed.
+ const {calls,deps}=cacheFakeDeps([replacedProbe(),healthyProbe()],{cacheEntry:null});
+ const result=runAutoRecover(deps);
+ assert.equal(result.action,'failed');
+ assert.equal(result.stage,'install-claude');
+ assert.equal(result.installSource,null);
+ assert.equal(calls.cachedTarball,1);
+ assert.deepEqual(calls.installFromCache,[]);
+ assert.equal(calls.probe,1);
+});
+test('runAutoRecover: a failing cached-tarball install stays failed at install-claude',()=>{
+ const {calls,deps}=cacheFakeDeps([replacedProbe(),healthyProbe()],{cacheInstallOk:false});
+ const result=runAutoRecover(deps);
+ assert.equal(result.action,'failed');
+ assert.equal(result.stage,'install-claude');
+ assert.equal(result.installSource,null);
+ assert.deepEqual(calls.installFromCache,['/fixtures/claude-cache/claude-code-2.1.347.tgz']);
+});
+test('runAutoRecover: without cache wiring a registry failure is the pre-batch-10 failure',()=>{
+ const {deps}=fakeDeps([replacedProbe()],{installOk:false});
+ const result=runAutoRecover(deps);
+ assert.equal(result.action,'failed');
+ assert.equal(result.stage,'install-claude');
+ assert.equal(result.installSource,null);
+});
