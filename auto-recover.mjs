@@ -128,7 +128,12 @@ function defaultProbe(){
 }
 const defaultRestore=dir=>runStep(process.execPath,[path.join(sourceDir,'host-snapshot.mjs'),'restore',dir],300000);
 const defaultInstallClaude=()=>runStep('npm',['install','-g',CLAUDE_PACKAGE],300000);
-const defaultInstallClaudeFromCache=tarball=>runStep('npm',['install','-g',tarball],300000);
+// --prefer-offline (batch 11): with a dead registry a flagless install
+// retries for minutes and can land a claude without its platform binary;
+// preferring the local npm cache resolves the platform packages from
+// ~/.npm in seconds, while still falling back to the network if needed.
+export const cacheInstallArgs=tarball=>['install','-g','--prefer-offline',tarball];
+const defaultInstallClaudeFromCache=tarball=>runStep('npm',cacheInstallArgs(tarball),300000);
 const defaultCachedTarball=()=>findCachedTarball(claudeCacheDir());
 
 // Orchestration with injectable side effects (deps.probe / latestSnapshot /

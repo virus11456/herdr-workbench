@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {evaluateState,latestSnapshotDir,runAutoRecover} from './auto-recover.mjs';
+import {cacheInstallArgs,evaluateState,latestSnapshotDir,runAutoRecover} from './auto-recover.mjs';
 
 // Isolated fixtures only: every side effect is injected, so these tests
 // never touch systemd, npm, the network or the real snapshot store.
@@ -281,6 +281,13 @@ test('runAutoRecover: a failing cached-tarball install stays failed at install-c
  assert.equal(result.stage,'install-claude');
  assert.equal(result.installSource,null);
  assert.deepEqual(calls.installFromCache,['/fixtures/claude-cache/claude-code-2.1.347.tgz']);
+});
+test('cacheInstallArgs: the cached-tarball install prefers the local npm cache',()=>{
+ // Batch 11: without --prefer-offline a dead registry makes npm retry for
+ // minutes and can install a claude missing its platform binary.
+ const args=cacheInstallArgs('/fixtures/claude-cache/claude-code-2.1.347.tgz');
+ assert.ok(args.includes('--prefer-offline'));
+ assert.deepEqual(args,['install','-g','--prefer-offline','/fixtures/claude-cache/claude-code-2.1.347.tgz']);
 });
 test('runAutoRecover: without cache wiring a registry failure is the pre-batch-10 failure',()=>{
  const {deps}=fakeDeps([replacedProbe()],{installOk:false});
