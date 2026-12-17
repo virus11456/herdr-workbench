@@ -229,7 +229,7 @@ test('latestSnapshotDir ignores directories that are not snapshot timestamps',()
 });
 
 // --- offline cache fallback (batch 10): fakes only, no real cache, no npm ---
-function cacheFakeDeps(probes,{registryOk=false,cacheEntry={path:'/fixtures/claude-cache/claude-code-2.1.347.tgz',version:'2.1.347',sha256:'a'.repeat(64)},cacheInstallOk=true}={}){
+function cacheFakeDeps(probes,{registryOk=false,cacheEntry={path:'/fixtures/claude-cache/claude-code-2.1.347.tgz',platformPath:'/fixtures/claude-cache/claude-code-linux-x64-2.1.347.tgz',version:'2.1.347',sha256:'a'.repeat(64)},cacheInstallOk=true}={}){
  const calls={probe:0,restore:[],install:0,cachedTarball:0,installFromCache:[]};
  let index=0;
  const deps={
@@ -238,7 +238,7 @@ function cacheFakeDeps(probes,{registryOk=false,cacheEntry={path:'/fixtures/clau
   restore:dir=>{calls.restore.push(dir);return {ok:true,status:0};},
   installClaude:()=>{calls.install++;return {ok:registryOk,status:registryOk?0:1};},
   cachedTarball:()=>{calls.cachedTarball++;return cacheEntry;},
-  installClaudeFromCache:tarball=>{calls.installFromCache.push(tarball);return {ok:cacheInstallOk,status:cacheInstallOk?0:1};},
+  installClaudeFromCache:(mainTarball,platformTarball)=>{calls.installFromCache.push([mainTarball,platformTarball]);return {ok:cacheInstallOk,status:cacheInstallOk?0:1};},
  };
  return {calls,deps};
 }
@@ -259,7 +259,7 @@ test('runAutoRecover: registry failure falls back to the cached tarball',()=>{
  assert.equal(result.claudeReinstalled,true);
  assert.equal(calls.install,1);
  assert.equal(calls.cachedTarball,1);
- assert.deepEqual(calls.installFromCache,['/fixtures/claude-cache/claude-code-2.1.347.tgz']);
+ assert.deepEqual(calls.installFromCache,[['/fixtures/claude-cache/claude-code-2.1.347.tgz','/fixtures/claude-cache/claude-code-linux-x64-2.1.347.tgz']]);
 });
 test('runAutoRecover: no usable cached tarball after a registry failure stays failed at install-claude',()=>{
  // findCachedTarball yields null both when the cache is empty and when
@@ -280,14 +280,15 @@ test('runAutoRecover: a failing cached-tarball install stays failed at install-c
  assert.equal(result.action,'failed');
  assert.equal(result.stage,'install-claude');
  assert.equal(result.installSource,null);
- assert.deepEqual(calls.installFromCache,['/fixtures/claude-cache/claude-code-2.1.347.tgz']);
+ assert.deepEqual(calls.installFromCache,[['/fixtures/claude-cache/claude-code-2.1.347.tgz','/fixtures/claude-cache/claude-code-linux-x64-2.1.347.tgz']]);
 });
-test('cacheInstallArgs: the cached-tarball install prefers the local npm cache',()=>{
- // Batch 11: without --prefer-offline a dead registry makes npm retry for
- // minutes and can install a claude missing its platform binary.
- const args=cacheInstallArgs('/fixtures/claude-cache/claude-code-2.1.347.tgz');
- assert.ok(args.includes('--prefer-offline'));
- assert.deepEqual(args,['install','-g','--prefer-offline','/fixtures/claude-cache/claude-code-2.1.347.tgz']);
+test('cacheInstallArgs: the cached pair installs fully offline, both tarballs together',()=>{
+ // Batch 12 (supersedes batch 11's --prefer-offline): the platform binary
+ // ships in its own tarball, so both cached tarballs are installed in one
+ // --offline command — no registry, no reliance on the local npm cache.
+ const args=cacheInstallArgs('/fixtures/claude-cache/claude-code-2.1.347.tgz','/fixtures/claude-cache/claude-code-linux-x64-2.1.347.tgz');
+ assert.ok(args.includes('--offline'));
+ assert.deepEqual(args,['install','-g','--offline','/fixtures/claude-cache/claude-code-2.1.347.tgz','/fixtures/claude-cache/claude-code-linux-x64-2.1.347.tgz']);
 });
 test('runAutoRecover: without cache wiring a registry failure is the pre-batch-10 failure',()=>{
  const {deps}=fakeDeps([replacedProbe()],{installOk:false});

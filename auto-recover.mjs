@@ -11,9 +11,9 @@
 // act — restore the newest local snapshot, reinstall claude if it is gone,
 // then probe again and report the outcome as one JSON object. The reinstall
 // tries the npm registry first and falls back to the newest sha-verified
-// tarball in the local claude-cache (see claude-cache.mjs) when the registry
-// is unreachable, so a network outage during a replacement cannot stall
-// recovery at the install step.
+// tarball pair in the local claude-cache (see claude-cache.mjs) when the
+// registry is unreachable, so a network outage during a replacement cannot
+// stall recovery at the install step.
 //
 // Anything else (for example a CLI that is merely logged out) is reported
 // as alert-only and never touched: login state is the owner's to fix, and
@@ -128,12 +128,15 @@ function defaultProbe(){
 }
 const defaultRestore=dir=>runStep(process.execPath,[path.join(sourceDir,'host-snapshot.mjs'),'restore',dir],300000);
 const defaultInstallClaude=()=>runStep('npm',['install','-g',CLAUDE_PACKAGE],300000);
-// --prefer-offline (batch 11): with a dead registry a flagless install
-// retries for minutes and can land a claude without its platform binary;
-// preferring the local npm cache resolves the platform packages from
-// ~/.npm in seconds, while still falling back to the network if needed.
-export const cacheInstallArgs=tarball=>['install','-g','--prefer-offline',tarball];
-const defaultInstallClaudeFromCache=tarball=>runStep('npm',cacheInstallArgs(tarball),300000);
+// Offline pair install (batch 12): the cache holds the main tarball and
+// the platform tarball side by side, and both are installed together
+// with --offline, so npm never consults the registry or its own cache
+// (measured: a flagless install retries for minutes against a dead
+// registry, and --prefer-offline / --offline with only the main tarball
+// still lands a claude missing its platform binary whenever ~/.npm
+// cannot supply the platform package).
+export const cacheInstallArgs=(mainTarball,platformTarball)=>['install','-g','--offline',mainTarball,platformTarball];
+const defaultInstallClaudeFromCache=(mainTarball,platformTarball)=>runStep('npm',cacheInstallArgs(mainTarball,platformTarball),300000);
 const defaultCachedTarball=()=>findCachedTarball(claudeCacheDir());
 
 // Orchestration with injectable side effects (deps.probe / latestSnapshot /
@@ -163,12 +166,13 @@ export function runAutoRecover(deps={}){
    installSource='registry';
   }else{
    // Offline fallback (batch 10): install from the newest cached tarball
-   // whose sha256 still matches its recorded metadata. The finder and the
+   // pair whose sha256 values still match their recorded metadata (the
+   // pair requirement itself is batch 12). The finder and the
    // cache installer are wired in by main() (or injected by tests), so a
    // bare runAutoRecover call — as in the unit tests — never touches the
    // real cache directory or a global install.
    const cached=deps.cachedTarball?deps.cachedTarball():null;
-   const cacheInstalled=cached&&deps.installClaudeFromCache?deps.installClaudeFromCache(cached.path):null;
+   const cacheInstalled=cached&&deps.installClaudeFromCache?deps.installClaudeFromCache(cached.path,cached.platformPath):null;
    if(cacheInstalled?.ok){
     claudeReinstalled=true;
     installSource='cache';
