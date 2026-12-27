@@ -36,6 +36,7 @@ jobs:
           LANG=en_US.UTF-8 expect "$RUNNER_TEMP/install.exp" | tee "$RUNNER_TEMP/first.log"
           grep -q 'https://ci.example.ts.net/herdr/' "$RUNNER_TEMP/first.log"
           grep -q '讀不到 Tailscale' "$RUNNER_TEMP/first.log"
+          grep -q '^Herdr 安裝程式 .* · v[0-9]' "$RUNNER_TEMP/first.log"
         shell: bash -o pipefail -e {0}
       - name: Every tool runs from the shared folder and the service answers
         run: |
@@ -59,6 +60,7 @@ jobs:
       - name: A second run skips everything already there and connects the address
         run: |
           LANG=en_US.UTF-8 expect "$RUNNER_TEMP/install.exp" | tee "$RUNNER_TEMP/second.log"
+          grep -q '這台電腦目前是 v[0-9]' "$RUNNER_TEMP/second.log"
           test "$(grep -c '已經有了，跳過' "$RUNNER_TEMP/second.log")" = 5
           ! grep -q '正在安裝\|正在下載' "$RUNNER_TEMP/second.log"
           test "$(cat "$HOME/tailscale.log")" = 'serve --bg --set-path=/herdr http://127.0.0.1:48724'

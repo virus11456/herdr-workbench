@@ -207,6 +207,8 @@ async function main(){
  for(let i=0;i<args.length;i++){const key=args[i];if(names[key]){if(!args[i+1]||args[i+1].startsWith('--'))throw Error('缺少參數：'+key);input[names[key]]=args[++i];}else if(['--dry-run','--no-start','--help','--import-desktop','--confirm'].includes(key))flags.add(key);else throw Error('未知參數：'+key);}
  if(flags.has('--help')){console.log('node setup.mjs [--dry-run] [--origin https://host.tailnet.ts.net --login owner@example.com] [--drive-root PATH] [--import-desktop] [--no-start]');return;}
  const existingHome=input.home||path.join(os.homedir(),'.config/herdr-workbench');let previous;try{previous=JSON.parse(fs.readFileSync(path.join(existingHome,'service.json')));}catch{}
+ const version=JSON.parse(fs.readFileSync(path.join(source,'package.json'),'utf8')).version+' · v'+clientNumber(buildOf(source)),installed=clientNumber(buildOf(existingHome));
+ console.log('Herdr 安裝程式 '+version+(installed?'（這台電腦目前是 v'+installed+'）':''));
  try{input.networkPreapproved=JSON.parse(fs.readFileSync(path.join(existingHome,'agent-policy.json'))).networkPreapproved===true;}catch(e){if(e.code!=='ENOENT')throw e;}
  if(previous){input.origin??=previous.origin;input.login??=previous.allowedLogin;input.port??=previous.port;input.projectRoot??=previous.projectRoot;input.driveRoot??=previous.driveRoot;input.legacyProjects=previous.legacyProjects;input.projectOrigins=previous.projectOrigins;}
  if(!input.origin||!input.login){
@@ -223,8 +225,6 @@ async function main(){
   for(const [file,key]of [[path.join(existingHome,'web/projects.json'),null],[path.join(old,'shared.json'),'team-chat.projects'],[path.join(old,'web/projects.json'),null]]){try{const data=JSON.parse(fs.readFileSync(file));groups.push(key?data[key]||[]:data);}catch(e){if(e.code!=='ENOENT')throw e;}}
   input.projects=mergeProjects(groups);input.legacyProjects=[...new Set([...(previous?.legacyProjects||[]),...groups.slice(1).flatMap(list=>list.map(p=>fs.realpathSync(p.folder)))])];
  }
- const version=JSON.parse(fs.readFileSync(path.join(source,'package.json'),'utf8')).version+' · v'+clientNumber(buildOf(source)),installed=clientNumber(buildOf(existingHome));
- console.log('Herdr 安裝程式 '+version+(installed?'（這台電腦目前是 v'+installed+'）':''));
  const interactive=flags.has('--confirm')&&!flags.has('--dry-run')&&process.stdin.isTTY;
  if(interactive)await installMissing({ask:yes});
  const tools={node:process.execPath};
