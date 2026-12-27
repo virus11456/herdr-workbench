@@ -3,6 +3,7 @@ import fs from 'node:fs';import path from 'node:path';
 import {waitForWake,wakeVersion} from './queue-wake.mjs';
 import {context,drainProject} from './team-runtime.mjs';
 import {archiveProject} from './project-archive.mjs';
+import {runRoutines} from './routines.mjs';
 const read=(file,fallback)=>{try{return JSON.parse(fs.readFileSync(file,'utf8'));}catch(e){if(e.code==='ENOENT')return fallback;throw e;}};
 export function serviceProjects(config){
  const all=read(path.join(config.appHome,'web/projects.json'),[]);
@@ -10,6 +11,14 @@ export function serviceProjects(config){
 }
 export function tick(config,run){
  const projects=serviceProjects(config),results=[];
+ // Scheduled work must never stop ordinary message delivery.
+ try{runRoutines(config.appHome,(folder,chat)=>{
+  const p=projects.find(p=>p.folder===folder);if(!p)return null;
+  const open=id=>context(folder,null,run,!id||id==='legacy'?null:id,config);
+  // The saved conversation wins while it exists, even when only the page lists it.
+  if(chat)try{const c=open(chat);if(fs.existsSync(c.teamDir))return c;}catch{}
+  return open(p.chats.at(-1)?.id);
+ });}catch{}
  for(const p of projects){try{const c=context(p.folder,null,run,null,config);let archive;try{archive=archiveProject(c,p,config);}catch(error){archive={status:'error',message:String(error.message).slice(0,200)};}const conversations=drainProject(c);results.push({folder:p.folder,ok:true,conversations,archive});}catch(e){results.push({folder:p.folder,ok:false,error:String(e.message).slice(0,500)});}}
  return results;
 }

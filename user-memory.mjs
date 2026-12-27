@@ -1,35 +1,19 @@
 // What the owner wants every member, in every project, to remember about them.
 // It stays in the private application folder on the host. Members may only add
 // to it from a message the owner sent them; the owner can change all of it.
-import fs from 'node:fs';import path from 'node:path';import {randomUUID} from 'node:crypto';import {processLock} from './process-lock.mjs';
+import {randomUUID} from 'node:crypto';import {appStore,failure,refuseSecrets,sameText as same} from './app-store.mjs';
 
 export const MEMORY_KINDS={me:'關於你',company:'公司',customer:'客戶',preference:'偏好與習慣',other:'其他'};
 const MAX_ITEMS=200,MAX_TEXT=300,PROMPT_BUDGET=8000;
-const failure=(message,status=400)=>Object.assign(Error(message),{status});
-const filename=home=>path.join(home,'user-memory.json');
-export function userMemory(home){
- let saved;try{saved=JSON.parse(fs.readFileSync(filename(home),'utf8'));}catch(error){if(error.code!=='ENOENT')throw error;}
- return{auto:saved?.auto!==false,items:Array.isArray(saved?.items)?saved.items:[]};
-}
-// Both the web page and a reply hook write here, each in its own process.
-function change(home,action){
- fs.mkdirSync(home,{recursive:true,mode:0o700});
- let release;for(let n=0;n<100&&!(release=processLock(filename(home)+'.lock'));n++)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20);
- if(!release)throw failure('長期記憶正在更新，請稍後再試。',409);
- try{
-  const memory=userMemory(home),result=action(memory),tmp=filename(home)+'.'+randomUUID()+'.tmp';
-  fs.writeFileSync(tmp,JSON.stringify(memory),{mode:0o600});fs.renameSync(tmp,filename(home));return result;
- }finally{release();}
-}
-const secret=/(?:密碼|驗證碼|password|passwd|api[ _-]?key|secret|token)\s*(?:是|為|[:：=])\s*\S+|-----BEGIN|\b(?:sk|ghp|gho|xox[abp])[-_][A-Za-z0-9_-]{12,}|\b(?:\d[ -]?){13,19}\b|\b[A-Z][12]\d{8}\b/i;
+const store=appStore('user-memory.json',saved=>({auto:saved?.auto!==false,items:Array.isArray(saved?.items)?saved.items:[]}),'長期記憶');
+export const userMemory=store.load;
+const change=store.change;
 function clean({category,text}){
  if(!Object.hasOwn(MEMORY_KINDS,category))throw failure('請選擇記憶的分類。');
  const value=typeof text==='string'?text.replace(/\s+/g,' ').trim():'';
  if(!value||value.length>MAX_TEXT)throw failure(`每則記憶需要 1–${MAX_TEXT} 字。`);
- if(secret.test(value))throw failure('看起來含有密碼、金鑰或證件卡號，為了安全不會存進長期記憶。');
- return{category,text:value};
+ return{category,text:refuseSecrets(value,'長期記憶')};
 }
-const same=text=>text.normalize('NFKC').toLowerCase().replace(/[\s。.，,！!]/g,'');
 export function remember(home,data,by=null){
  const next=clean(data);
  return change(home,memory=>{

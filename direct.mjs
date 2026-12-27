@@ -8,6 +8,8 @@ import {sendPeerMessages,peerReplied,groupReplied,teamworkPrompt} from './teamwo
 import {projectMemoryPrompt,conversationHistoryPrompt} from './project-memory.mjs';
 import {userMemoryPrompt,remember,forget} from './user-memory.mjs';
 import {startModel,modelArgs} from './ai-tools.mjs';
+import {handleCards,workflowPrompt,calledMethods,discardedNotes,decideDraft,markStep,CARD_ACTIONS} from './workflow.mjs';
+import {finishRun,routineOutcome,routinePrompt,runOpen} from './routines.mjs';
 const boundModel=b=>b.local||b.startModel||null;
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';import {randomUUID,createHash} from 'node:crypto';
 import {roster,saveRoster,validateRoster,validateMembership,coordinatorProfile,canCreateAgent,canProvisionForMessage,log,missingTerminal} from './team-runtime.mjs';
@@ -28,13 +30,15 @@ function actionable(text,match){
 export function enqueueDirect(c,agentId,text,id,allowAgentCreation=false){
  return withState(c,()=>enqueueDirectLocked(c,agentId,text,id,allowAgentCreation));
 }
-function enqueueDirectLocked(c,agentId,text,id,allowAgentCreation){
+// An approval is written by the workbench after the owner pressed a button. It
+// allows that one thing only, and the conversation shows a short line for it.
+function enqueueDirectLocked(c,agentId,text,id,allowAgentCreation,{shown=text,approval=false}={}){
  const agent=roster(c).find(a=>a.id===agentId);if(!agent)throw Error('找不到這位專案代理。');
  if(typeof text!=='string'||!text.trim()||text.length>12000||!/^[a-f0-9-]{36}$/.test(id||''))throw Error('Invalid direct message.');
  const dir=path.join(c.teamDir,'direct-queue');
  for(const suffix of ['.json.cancelled','.json.stopped','.json.sent','.json']){const old=read(path.join(dir,id+suffix));if(old){if(old.agentId!==agentId||old.text!==text||(old.allowAgentCreation??false)!==allowAgentCreation)throw Error('訊息 ID 已被其他內容使用。');return{id,queued:suffix==='.json',target:agentId,direct:true,status:queueStatus(suffix)};}}
  if(allowAgentCreation===true&&!canCreateAgent(c,agentId))throw Error('請將新增代理的授權交給目前的領頭羊。');
- save(path.join(dir,id+'.json'),{id,agentId,text,allowAgentCreation,createdAt:Date.now()});log(c,'你',text,'user',{messageId:id,target:agentId,direct:true,delivery:'queued'});wakeQueue(c.appHome);return{id,queued:true,target:agentId,direct:true};
+ save(path.join(dir,id+'.json'),{id,agentId,text,allowAgentCreation,...(approval?{approval}:{}),createdAt:Date.now()});log(c,'你',shown,'user',{messageId:id,target:agentId,direct:true,delivery:'queued'});wakeQueue(c.appHome);return{id,queued:true,target:agentId,direct:true};
 }
 function queueStatus(suffix){
  return ({'.json':'queued','.json.sent':'sent','.json.cancelled':'cancelled','.json.stopped':'stopped'})[suffix];
@@ -54,7 +58,7 @@ export function chatTaskControls(c,messages,terminals,bindings){
  const actions={};
  const receiving=new Set(Object.values(bindings).filter(b=>b.awaitingReply).map(b=>b.lastMessageId));
  const legacyAttempt=read(path.join(c.teamBase,'chat-delivery.json'));
- for(const m of messages.filter(m=>['user','peer'].includes(m.kind)&&validMessageId(m.messageId)).slice(-100)){
+ for(const m of messages.filter(m=>['user','peer','routine'].includes(m.kind)&&validMessageId(m.messageId)).slice(-100)){
   const id=m.messageId,file=queueFile(c,id,m.direct);
   if(fs.existsSync(file+'.cancelled'))actions[id]='cancelled';
   else if(fs.existsSync(file+'.stopped'))actions[id]='stopped';
@@ -294,28 +298,30 @@ export function legacyCollaborationReply(c,text,role){
 // Only a turn the owner started may touch their memory: text from a colleague,
 // a group, delegated work or an automatic report must not end up in it.
 function updateMemory(c,args,source,turn){
- if(!c.appHome||turn?.peer||turn?.group||turn?.automatic||turn?.collaborationId)throw Error('只有使用者親自說的事才會寫入長期記憶。');
+ if(!c.appHome||turn?.peer||turn?.group||turn?.routine||turn?.approval||turn?.automatic||turn?.collaborationId)throw Error('只有使用者親自說的事才會寫入長期記憶。');
  let note;
  if(args.action==='forget'){const gone=forget(c.appHome,args.id);if(gone)note='已忘記：'+gone.text;}
  else{const {item,saved}=remember(c.appHome,args,source.name);if(saved)note='已記住：'+item.text;}
  if(note)log(c,'系統',note+'（可在「設定 → 長期記憶」修改）','progress',source.id?{target:source.id,agentId:source.id,direct:true}:{});
 }
-function handleReplyActions(c,actions,source,grant,messageId,turn){
- const messages=[];
- for(const action of actions){
+function handleReplyActions(c,actions,source,grant,messageId,turn,fromOwner=false){
+ const messages=[],route=source.id?{target:source.id,agentId:source.id,direct:true}:{};
+ const refused=error=>log(c,'系統','協作請求未執行：'+error.message,'progress',route),parsed=[];
+ for(const action of actions)try{const args=JSON.parse(action[1]);if(!args||typeof args!=='object'||Array.isArray(args))throw Error('動作格式不正確。');parsed.push(args);}catch(error){refused(error);}
+ const limited=turn?.group||turn?.peer?.kind==='question';
+ // Cards come first: a plan has to exist before the work in it is handed out.
+ if(source.id&&!limited)try{for(const error of handleCards(c,parsed,source,{turn,messageId,fromOwner}))log(c,'系統','卡片沒有做成：'+error,'progress',route);}catch(error){refused(error);}
+ for(const args of parsed){
   try{
-   const args=JSON.parse(action[1]);
    if(args.action==='message'){messages.push(args);continue;}
    if(args.action==='remember'||args.action==='forget'){updateMemory(c,args,source,turn);continue;}
-   if(turn?.group||turn?.peer?.kind==='question'){if(!['accept','revise'].includes(args.action))throw Error('成員之間的訊息不能代替使用者交辦、新增代理或安裝 Skill。');}
+   if(limited&&!['accept','revise'].includes(args.action))throw Error('成員之間的訊息不能代替使用者交辦、新增代理或安裝 Skill。');
+   if(CARD_ACTIONS.includes(args.action)){if(!source.id)throw Error('請交給專案成員處理。');continue;}
    if(args.action==='request-skill-install')requestSkill(c,args,source,messageId);else saveCollaboration(c,args,grant);
-  }catch(error){
-   const route=source.id?{target:source.id,agentId:source.id,direct:true}:{};
-   log(c,'系統','協作請求未執行：'+error.message,'progress',route);
-  }
+  }catch(error){refused(error);}
  }
  const {sent,errors}=sendPeerMessages(c,source,messages,turn);
- for(const error of errors)log(c,'系統','訊息沒有傳出去：'+error,'progress',source.id?{target:source.id,agentId:source.id,direct:true}:{});
+ for(const error of errors)log(c,'系統','訊息沒有傳出去：'+error,'progress',route);
  return sent;
 }
 function saveDirectReply(c,text,key,model){
@@ -332,20 +338,28 @@ function saveDirectReply(c,text,key,model){
  // The sent item says who this turn was for: the user, a colleague or a group.
  // It still applies when a CLI reports a second time without a new message.
  const turn=validMessageId(actual.binding.lastMessageId)?read(queueFile(c,actual.binding.lastMessageId,true)+'.sent'):null;
- if(visible&&!turn?.group)log(c,agent.name,visible,'reply',{agentId:agent.id,target:agent.id,direct:true,replyTo:actual.binding.lastMessageId,...(turn?.peer?{peer:turn.peer.kind}:{})});
+ const outcome=turn?.routine&&runOpen(c.appHome,turn.routine)?routineOutcome(actions,visible,turn.routine.by):null;
+ if(visible&&!turn?.group)log(c,agent.name,visible,'reply',{agentId:agent.id,target:agent.id,direct:true,replyTo:actual.binding.lastMessageId,...(turn?.peer?{peer:turn.peer.kind}:{}),...(outcome?{routine:true}:{}),...(outcome?.quiet?{quiet:true}:{})});
  bindings[c.terminal].captureHashes=[...new Set([...previousHashes,...(actual.binding.captureHash?[actual.binding.captureHash]:[]),hash])].slice(-64);
  bindings[c.terminal].captureHash=hash;bindings[c.terminal].awaitingReply=false;if(typeof model==='string'&&model.length<120)bindings[c.terminal].model=model;
  const active=bindings[c.terminal].activeJob,jobScope=chatScope(c,bindings[c.terminal].activeJobChat??c.chat);save(file,bindings);
  const last=actual.binding.lastMessageId;
  const policy=validMessageId(last)&&read(queueFile(c,last,true)+'.sent')?.allowAgentCreation;
  const grant=actual.binding.awaitingReply&&actual.binding.delivered&&canProvisionForMessage(c,agent.id,policy)?last:null;
- const asked=handleReplyActions(c,actions,agent,grant,actual.binding.delivered?last:null,turn);
+ // The first answer to a message the owner typed. Reports, colleagues, content
+ // and scheduled work never count as the owner asking for something.
+ const fromOwner=!!(actual.binding.awaitingReply&&turn&&!turn.peer&&!turn.group&&!turn.routine&&!turn.approval&&!turn.collaborationId);
+ const asked=handleReplyActions(c,actions,agent,grant,actual.binding.delivered?last:null,turn,fromOwner);
+ // A run that handed work out ends with the reply that has the results.
+ const handedOut=()=>Object.values(read(path.join(c.teamDir,'collaborations.json'))||{}).some(job=>job.sourceAgent===agent.id&&job.createdAt>=turn.createdAt&&openJob(job));
+ if(outcome&&!asked&&!handedOut())try{finishRun(c.appHome,turn.routine,outcome);}catch(error){log(c,'系統','定時工作的結果沒有記下來：'+error.message,'progress',{target:agent.id,agentId:agent.id,direct:true});}
  if(turn?.group)groupReplied(c,agent,turn,visible);else peerReplied(c,agent,turn,visible,asked>0);
  wakeQueue(c.appHome);
  if(active&&!asked&&!skillRequests(c).some(r=>r.agentId===agent.id&&r.messageId===last&&r.status==='pending')){const jobs=read(path.join(jobScope.teamDir,'collaborations.json'))||{},job=jobs[active],waiting=Object.values(jobs).some(j=>j.id!==active&&(j.parentId===active||(!j.parentId&&j.sourceTerminal===c.terminal&&j.createdAt>=job?.createdAt))&&openJob(j));if(!waiting&&job&&job.targetAgent===agent.id&&job.targetTerminal===c.terminal&&job.status==='working'){job.reply=visible||text;job.status='awaiting_review';job.revision++;job.repliedAt=Date.now();job.notified=false;save(path.join(jobScope.teamDir,'collaborations.json'),jobs);const latest=read(file);delete latest[c.terminal].activeJob;delete latest[c.terminal].activeJobChat;save(file,latest);}}
  return{captured:true,direct:true};
 }
-export function decideSkillRequest(c,args){return withState(c,()=>decideSkill(c,args,(agentId,text,id)=>enqueueDirectLocked(c,agentId,text,id,false)));}
+export function decideSkillRequest(c,args){return withState(c,()=>decideSkill(c,args,(agentId,text,id)=>enqueueDirectLocked(c,agentId,text,id,false,{approval:true})));}
+export function answerDraft(c,args){return withState(c,()=>decideDraft(c,args,(agentId,text,id,shown)=>enqueueDirectLocked(c,agentId,text,id,false,{shown,approval:true})));}
 export function collaborate(c,args){return withState(c,()=>saveCollaboration(c,args));}
 export function chatScope(c,chat){
  if(chat==='legacy'||chat===null)return{...c,chat:null,teamDir:c.teamBase};
@@ -519,7 +533,7 @@ function saveCollaboration(c,args,grant){
   const duplicate=Object.values(jobs).find(j=>j.sourceTerminal===c.terminal&&j.targetAgent===target.id&&j.task===args.task&&j.acceptance===args.acceptance&&openJob(j));if(duplicate)return{id:duplicate.id,queued:true,duplicate:true};
   if(Object.values(jobs).filter(openJob).length>=32)throw Error('請先完成或處理既有協作。');
   const targetScope=existingAgentScope(c,target.id,args.requestId);
-  const id=randomUUID(),job={id,parentId:actual?.binding.activeJob||null,sourceAgent:source.id,sourceTerminal:c.terminal,targetAgent:target.id,targetChat:targetScope.chat||'legacy',task:args.task,acceptance:args.acceptance,status:'queued',revision:1,createdAt:Date.now(),...(args.requestId?{requestId:args.requestId}:{})};jobs[id]=job;save(file,jobs);queueCollaboration(c,job);
+  const id=randomUUID(),job={id,parentId:actual?.binding.activeJob||null,sourceAgent:source.id,sourceTerminal:c.terminal,targetAgent:target.id,targetChat:targetScope.chat||'legacy',task:args.task,acceptance:args.acceptance,status:'queued',revision:1,createdAt:Date.now(),...(args.requestId?{requestId:args.requestId}:{})};jobs[id]=job;save(file,jobs);queueCollaboration(c,job);markStep(c,source.id,target.id,'working');
   log(c,source.name,`已向 ${target.name} 交付協作，等待實際回報與驗收。`,'progress',{...(source.id?{target:source.id,agentId:source.id,direct:true}:{}),collaborationId:id});return{id,queued:true,...(targetScope.bindingRepair?{bindingRepair:targetScope.bindingRepair}:{})};
  }
  const job=jobs[args.id];if(!job||job.sourceTerminal!==c.terminal||job.sourceAgent!==source.id)throw Error('不能管理其他代理或對話的協作。');
@@ -529,7 +543,7 @@ function saveCollaboration(c,args,grant){
   if(typeof args.verification!=='string'||args.verification.trim().length<8)throw Error('請提供實際驗收說明。');
   if(args.evidence!==undefined&&!Array.isArray(args.evidence))throw Error('驗收附件 evidence 必須是陣列；純對話請傳入 []。');
   const evidence=[];for(const proof of args.evidence||[]){if(typeof proof.path!=='string'||path.isAbsolute(proof.path))throw Error('驗收檔案必須在專案內。');const resolved=fs.realpathSync(path.resolve(c.cwd,proof.path));if(!resolved.startsWith(c.cwd+path.sep)||!fs.statSync(resolved).isFile())throw Error('驗收檔案超出專案範圍。');const digest=createHash('sha256').update(fs.readFileSync(resolved)).digest('hex');if(digest!==proof.sha256)throw Error('驗收檔案雜湊不一致。');evidence.push({path:proof.path,sha256:digest});}
-  job.status='done';job.verification=args.verification.trim();job.evidence=[...evidence,{type:'terminal-read',sha256:job.replyReadHash}];job.revision++;save(file,jobs);for(const target of [source.id,job.targetAgent])log(c,source.name,'協作已驗收：'+job.verification,'progress',target?{target,agentId:target,direct:true,collaborationId:job.id}:{collaborationId:job.id});return{done:true,id:job.id};
+  job.status='done';job.verification=args.verification.trim();job.evidence=[...evidence,{type:'terminal-read',sha256:job.replyReadHash}];job.revision++;save(file,jobs);markStep(c,source.id,job.targetAgent,'done');for(const target of [source.id,job.targetAgent])log(c,source.name,'協作已驗收：'+job.verification,'progress',target?{target,agentId:target,direct:true,collaborationId:job.id}:{collaborationId:job.id});return{done:true,id:job.id};
  }
  if(args.action==='revise'){
   if(typeof args.feedback!=='string'||!args.feedback.trim()||args.feedback.length>4000)throw Error('需要具體修正要求。');job.feedback=args.feedback;job.status='queued';job.revision++;delete job.replyReadHash;delete job.reply;job.notified=false;save(file,jobs);queueCollaboration(c,job);return{id:job.id,queued:true};
@@ -607,18 +621,20 @@ export function agentCreationPrompt(grant){
 // compacted its context. Resending them each time made replies slow and stiff.
 const PRIMER_TURNS=8;
 const digest=text=>createHash('sha256').update(text).digest('hex').slice(0,24);
+// Cards are an extra. Trouble reading them never holds back a message.
+const extra=read=>{try{return read();}catch{return'';}};
 function turnPrompt(c,agent,item,{team,creation,primed,cwd}){
  const role=canCreateAgent(c,agent.id)
   ?'你是本專案的領頭羊。收到目標後先拆解並判斷分工，使用者文字指定人選時照指派實際送出，未指定時依任務挑選名冊成員。交付目標本身允許你在既有專案成員間完成所需分工。簡單問題與狀態查詢可直接答覆。'
   :'使用者直接交給你的任務，你應親自執行，依使用者指示才把工作交給同專案其他成員。';
- const standing=`你是 ${agent.name}。職責：${agent.brief}。只處理授權範圍。${agentPolicyPrompt(c)}${role}${collaborationPrompt(c,agent.id)}`;
+ const standing=`你是 ${agent.name}。職責：${agent.brief}。只處理授權範圍。${agentPolicyPrompt(c)}${role}${collaborationPrompt(c,agent.id)}${extra(()=>workflowPrompt(c,agent))}`;
  const memory=userMemoryPrompt(c)+projectMemoryPrompt(c),closing='直接回覆，不執行 report；Claude、Codex、Antigravity、MiniMax 最後回覆由官方 hook 顯示，不需要讀取外部回報工具。受阻就停止，不改權限。';
  const audit=collaborationAudit(c,agent.id),hash=digest(standing+memory),auditHash=digest(audit);
  const full=primed?.hash!==hash||primed.turns>=PRIMER_TURNS;
  const parts=full?[standing+memory]:[`你是 ${agent.name}。先前說明的規則、名冊、動作格式與專案背景都照舊有效。`];
  if(full||primed.audit!==auditHash)parts.push(audit);
  if(!team)parts.push(conversationHistoryPrompt(c,agent.id,item.text,full?undefined:{budget:4000,recent:0,limit:6}));
- parts.push(team?'':agentCreationPrompt(creation),full?closing:'');
+ parts.push(team?'':agentCreationPrompt(creation),full?closing:'',extra(()=>calledMethods(c,item.text)),extra(()=>discardedNotes(c,agent.id,item.id)));
  const prompt=parts.filter(Boolean).join('\n')+'\n'
   +(cwd!==c.cwd?'專案根目錄：'+c.cwd+'；附件及專案相對路徑以此為準。\n':'')
   +(team||'本次訊息：'+item.text)
@@ -670,8 +686,8 @@ function sendDirect(c){
   // Core becoming idle is not proof that the native final reply reached us.
   // Preserve the original message pairing until capture (or an explicit stop).
   if(bindings[id].awaitingReply){blocked={sent:0,reason:'waiting_reply_capture',terminal:id};continue;}
-  const team=item.peer||item.group?teamworkPrompt(c,agent,item):'';
-  if(team===null){fs.renameSync(path.join(dir,item.name),path.join(dir,item.name+'.cancelled'));continue;}
+  const talk=item.peer||item.group?teamworkPrompt(c,agent,item):'',team=talk&&item.routine?talk+'\n\n'+routinePrompt(c.appHome,item.routine):talk||(item.routine?routinePrompt(c.appHome,item.routine):'');
+  if(talk===null||item.routine&&!team){fs.renameSync(path.join(dir,item.name),path.join(dir,item.name+'.cancelled'));continue;}
   const creation=!team&&canProvisionForMessage(c,agent.id,item.allowAgentCreation)?item.id:null;
   const {prompt,primer}=turnPrompt(c,agent,item,{team,creation,primed:bindings[id].primer,cwd:t.cwd});
   bindings[id].awaitingReply=true;bindings[id].delivered=false;bindings[id].lastMessageId=item.id;bindings[id].lastSentAt=Date.now();bindings[id].turnAtDelivery=t.turn;save(file,bindings);
