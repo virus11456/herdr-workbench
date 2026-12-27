@@ -3,14 +3,14 @@
 // hc / claude / codex / mcode / agy report whether it is installed, its
 // version, and whether it is logged in. Login state comes from the CLI's own
 // read-only status command where one exists (claude auth status, codex login
-// status). mcode and agy have no read-only status command, so their login is
+// status, agy login --status). mcode and older agy have none, so their login is
 // inferred from the presence of the CLI's own credential store — existence
 // only; credential contents are never read, no token is ever printed, no
 // login is started and no state is changed.
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
-import {findTool} from './ai-tools.mjs';
+import {findTool,hasLoginCommand} from './ai-tools.mjs';
 
 export const INSTALL_GUIDANCE={
  hc:{command:null,source:'https://github.com/herdrdev/herdr-core#install'},
@@ -24,7 +24,7 @@ export const CLI_SPECS=[
  {name:'claude',versionArgs:['--version'],login:{method:'status-command',args:['auth','status'],parse:'claude'}},
  {name:'codex',versionArgs:['--version'],login:{method:'status-command',args:['login','status'],parse:'codex'}},
  {name:'mcode',versionArgs:['--version'],login:{method:'credential-presence',paths:[path.join(os.homedir(),'.minimax','auth','prod')],detail:'mcode has no read-only status command; login is inferred from the presence of its auth store. Existence only — the store is never read.'}},
- {name:'agy',versionArgs:['--version'],login:{method:'credential-presence',paths:[path.join(os.homedir(),'.gemini','antigravity-cli','antigravity-oauth-token-unified')],detail:'agy has no read-only status command; login is inferred from the presence of its OAuth token store. Existence only — the store is never read.'}},
+ {name:'agy',versionArgs:['--version'],login:{method:'status-command',args:['login','--status'],parse:'agy',since:hasLoginCommand,paths:[path.join(os.homedir(),'.gemini','antigravity-cli','antigravity-oauth-token-unified')],detail:'This agy has no status command and keeps its sign-in in the macOS keychain, so a missing file says nothing.'}},
 ];
 export function parseVersionOutput(text){
  const line=String(text??'').trim().split('\n')[0]?.trim();
@@ -81,7 +81,12 @@ export function parseCodexLoginStatus(text){
  if(/logged in/i.test(line))return{loggedIn:true};
  return{loggedIn:null,detail:'Unrecognized codex login status output.'};
 }
-const PARSERS={claude:parseClaudeAuthStatus,codex:parseCodexLoginStatus};
+// `agy login --status` answers with its exit code, 0 when signed in.
+export function parseAgyLoginStatus(text,code){
+ if(code===0){const account=String(text??'').match(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/)?.[0];return{loggedIn:true,...(account?{account}:{})};}
+ return/not signed in/i.test(text)?{loggedIn:false}:{loggedIn:null,detail:'Unrecognized agy login status output.'};
+}
+const PARSERS={claude:parseClaudeAuthStatus,codex:parseCodexLoginStatus,agy:parseAgyLoginStatus};
 // Pure assembly from probe results, so tests can feed fixtures:
 // probe = {path, versionText, statusText, presence} (null when not probed).
 export function buildCliEntry(spec,probe){
@@ -96,8 +101,9 @@ export function buildCliEntry(spec,probe){
  }
  entry.loginCheck={method:'status-command'};
  if(!entry.installed){entry.loggedIn=null;return entry;}
+ if(spec.login.since&&!spec.login.since(entry.version)){entry.loggedIn=probe.presence?true:null;entry.loginCheck={method:'credential-presence',detail:spec.login.detail};return entry;}
  if(probe.statusText===null){entry.loggedIn=null;entry.loginCheck.detail='Status command failed or timed out.';return entry;}
- const parsed=PARSERS[spec.login.parse](probe.statusText);
+ const parsed=PARSERS[spec.login.parse](probe.statusText,probe.statusCode);
  entry.loggedIn=parsed.loggedIn;
  if(parsed.account)entry.account=parsed.account;
  if(parsed.plan)entry.plan=parsed.plan;
@@ -113,7 +119,7 @@ const runStatus=(file,args)=>{
  const result=spawnSync(file,args,{encoding:'utf8',timeout:15000,stdio:['ignore','pipe','pipe']});
  if(result.error||result.signal)return null;
  const text=((result.stdout||'')+'\n'+(result.stderr||'')).trim();
- return text||null;
+ return text?{text,code:result.status}:null;
 };
 export function collectAgentStatus(){
  return CLI_SPECS.map(spec=>{
@@ -121,8 +127,8 @@ export function collectAgentStatus(){
   try{probe.path=findTool(spec.name);}catch{}
   if(probe.path){
    try{probe.versionText=run(probe.path,spec.versionArgs);}catch{}
-   if(spec.login?.method==='status-command')probe.statusText=runStatus(probe.path,spec.login.args);
-   if(spec.login?.method==='credential-presence')probe.presence=spec.login.paths.some(p=>fs.existsSync(p));
+   if(spec.login?.method==='status-command'&&(!spec.login.since||spec.login.since(probe.versionText))){const answer=runStatus(probe.path,spec.login.args);probe.statusText=answer?.text??null;probe.statusCode=answer?.code??null;}
+   if(spec.login?.paths)probe.presence=spec.login.paths.some(p=>fs.existsSync(p));
   }
   return buildCliEntry(spec,probe);
  });

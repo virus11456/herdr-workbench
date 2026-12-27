@@ -197,7 +197,7 @@ test('web bridge enforces Tailnet identity, origin, CSRF and registered project 
  const publicReply=await(await fetch(base+'/api/notifications-key',{headers})).json();assert(publicReply.publicKey);assert(!('privateKey' in publicReply));
  assert.equal((await post('/api/notifications',{action:'subscribe',subscription},{'X-Herdr-CSRF':'wrong'})).status,403);
  assert.equal((await post('/api/notifications',{action:'subscribe',subscription},{Origin:'https://evil.test'})).status,403);
- assert.equal((await post('/api/notifications',{action:'subscribe',subscription,project:'unknown'})).status,404);
+ assert.equal((await post('/api/project-category',{action:'set',category:'x',project:'unknown'})).status,404);
  assert.equal((await post('/api/notifications',{action:'subscribe',subscription:{...subscription,endpoint:'https://127.0.0.1/'}})).status,400);
  assert.equal((await post('/api/notifications',{action:'subscribe',subscription})).status,200);
  assert.equal((await(await post('/api/notifications',{action:'status',endpoint:subscription.endpoint})).json()).subscribed,true);

@@ -7,7 +7,8 @@ import {validateDriveRoot} from './storage.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {hooksSettings} from './team-runtime.mjs';
 import {quotaStatusSettings} from './provider-quota.mjs';
-import {AI_TOOLS,findTool,toolPath,installMissing,loginOption,miniMaxLauncher} from './ai-tools.mjs';
+import {AI_TOOLS,findTool,toolPath,installMissing,loginSteps,miniMaxLauncher} from './ai-tools.mjs';
+import {clientNumber} from './app-update.mjs';
 import {collectAgentStatus} from './agent-status.mjs';
 const source=path.dirname(fileURLToPath(import.meta.url));
 const quote=s=>"'"+String(s).replaceAll("'","'\\''")+"'";
@@ -32,7 +33,7 @@ export function deploymentPlan(input,tools){
  config.codexQuotaCli=tools.codex||path.join(bin,'codex');
  if(tools.mmx)config.miniMaxQuotaCli=tools.mmx;
  const files=[];const add=(target,content,mode=0o600)=>files.push({target,content,mode});
- for(const name of ['package.json','package-lock.json','reply-recovery.mjs','jsonl.mjs','team-runtime.mjs','provider-usage.mjs','provider-quota.mjs','project-memory.mjs','project-archive.mjs','process-lock.mjs','process-tree.mjs','background.mjs','storage.mjs','checklist.mjs','direct.mjs','teamwork.mjs','queue-wake.mjs','agy-reply.mjs','minimax-reply.mjs','agent-policy.mjs','worker-chat.mjs','ai-tools.mjs','agent-status.mjs','host-accounts.mjs','user-memory.mjs'])add(path.join(home,name),fs.readFileSync(path.join(source,name)));
+ for(const name of ['package.json','package-lock.json','reply-recovery.mjs','jsonl.mjs','team-runtime.mjs','provider-usage.mjs','provider-quota.mjs','project-memory.mjs','project-archive.mjs','process-lock.mjs','process-tree.mjs','background.mjs','storage.mjs','checklist.mjs','direct.mjs','teamwork.mjs','queue-wake.mjs','agy-reply.mjs','minimax-reply.mjs','agent-policy.mjs','worker-chat.mjs','ai-tools.mjs','agent-status.mjs','host-accounts.mjs','user-memory.mjs','host-options.mjs','app-update.mjs','self-update.mjs'])add(path.join(home,name),fs.readFileSync(path.join(source,name)));
  const agyHooks=input.antigravityHooks||path.join(os.homedir(),'.gemini/config/hooks.json');let existingHooks={};
  try{existingHooks=JSON.parse(fs.readFileSync(agyHooks,'utf8'));if(!existingHooks||typeof existingHooks!=='object'||Array.isArray(existingHooks))throw Error('Invalid hooks file');}catch(e){if(e.code!=='ENOENT')throw e;}
  add(agyHooks,JSON.stringify({...existingHooks,'herdr-workbench-reply':{Stop:[{type:'command',command:quote(tools.node)+' '+quote(path.join(home,'agy-reply.mjs')),timeout:10}]}},null,2)+'\n');
@@ -87,6 +88,60 @@ export function applyDeployment(plan){
  fs.mkdirSync(path.join(plan.config.appHome,'logs'),{recursive:true,mode:0o700});fs.mkdirSync(plan.config.projectRoot,{recursive:true,mode:0o700});
  return backup;
 }
+// Puts back every file one applyDeployment call replaced or added.
+export function restoreDeployment(backup){
+ const {files,links}=JSON.parse(fs.readFileSync(path.join(backup,'manifest.json'),'utf8'));
+ for(const {target,backup:saved}of files){
+  fs.rmSync(target,{force:true});if(!saved)continue;
+  if(fs.lstatSync(saved).isSymbolicLink())fs.symlinkSync(fs.readlinkSync(saved),target);else fs.copyFileSync(saved,target);
+ }
+ for(const {target}of links)fs.rmSync(target,{force:true});
+}
+export function buildOf(folder){try{return fs.readFileSync(path.join(folder,'web/index.html'),'utf8').match(/app\.js\?v=([a-z0-9-]+)/)?.[1]||null;}catch{return null;}}
+// Both services must come back as the new build: the page by naming it, the
+// queue by writing its status again.
+const queueStatus=home=>{try{return JSON.parse(fs.readFileSync(path.join(home,'service-status.json'),'utf8'));}catch{return{};}};
+export async function serviceReady({config,build,since,oldQueue,tries=30,wait=2000}){
+ for(let n=0;n<tries;n++){
+  try{
+   const response=await fetch('http://127.0.0.1:'+config.port+'/api/address',{headers:{'Tailscale-User-Login':config.allowedLogin},signal:AbortSignal.timeout(5000)});
+   const queue=queueStatus(config.appHome);
+   if(response.ok&&response.headers.get('x-herdr-ui-build')===build&&queue.time>=since&&!queue.stopped&&queue.pid!==oldQueue)return true;
+  }catch{}
+  await delay(wait);
+ }
+ return false;
+}
+async function startServices(agents){
+ for(const a of agents){
+  const domain='gui/'+process.getuid();let loaded=false;try{execFileSync('launchctl',['print',domain+'/'+a.label],{stdio:'ignore'});loaded=true;}catch{}
+  if(loaded){execFileSync('launchctl',['kickstart','-k',domain+'/'+a.label],{stdio:'inherit'});continue;}
+  let error;for(let n=0;n<8;n++){try{execFileSync('launchctl',['bootstrap',domain,a.target],{stdio:'pipe'});error=null;break;}catch(e){error=e;await delay(250);}}
+  if(error)throw Error('無法載入背景服務 '+a.label+'；請檢查使用者 LaunchAgent 與本機 logs，不需要 root。');
+ }
+}
+// Dependencies are fetched next to the running copy first, so a failed download
+// changes nothing. If the new version does not answer, the old one comes back.
+export async function deploy(plan,{build,fetchModules,start,ready=serviceReady}){
+ const home=plan.config.appHome,modules=path.join(home,'node_modules'),had=!!buildOf(home);fs.mkdirSync(home,{recursive:true,mode:0o700});
+ const staged=fs.mkdtempSync(path.join(home,'staged-'));let backup,old=null;
+ try{
+  for(const name of ['package.json','package-lock.json'])fs.writeFileSync(path.join(staged,name),plan.files.find(file=>file.target===path.join(home,name)).content);
+  fetchModules(staged);if(!fs.existsSync(path.join(staged,'node_modules')))throw Error('需要的元件沒有下載完成，沒有更動任何東西。');
+  backup=applyDeployment(plan);console.log('備份：'+backup);
+  try{
+   if(fs.existsSync(modules)){fs.renameSync(modules,path.join(staged,'previous'));old=path.join(staged,'previous');}
+   fs.renameSync(path.join(staged,'node_modules'),modules);
+   if(start){const since=Date.now(),oldQueue=queueStatus(home).pid;await start(plan.agents);if(!await ready({config:plan.config,build,since,oldQueue}))throw Error('背景服務沒有在一分鐘內回應。');}
+  }catch(error){
+   if(!had)throw error;
+   restoreDeployment(backup);fs.rmSync(modules,{recursive:true,force:true});if(old)fs.renameSync(old,modules);
+   if(start)await start(plan.agents);
+   throw Error(error.message+'已經換回原來的版本，資料都還在。');
+  }
+ }finally{fs.rmSync(staged,{recursive:true,force:true});}
+ return backup;
+}
 async function question(text){const ui=createInterface({input:process.stdin,output:process.stdout});try{return(await ui.question(text)).trim();}finally{ui.close();}}
 const yes=async text=>/^[yY]$/.test(await question(text+' [y/N] '));
 // Read-only: the address and account this Mac already uses on its own tailnet.
@@ -138,7 +193,7 @@ async function signIn(){
   console.log('\n'+tool.label+' 還沒登入。');
   for(const {id,label}of tool.logins){
    if(!await yes('現在'+label+'嗎？'))continue;
-   const option=loginOption(name,id);if(option.note)console.log(option.note);
+   const option=loginSteps(name,id,file);if(option.note){console.log(option.note);await question('按 Enter 打開。');}
    if(spawnSync(file,option.args,{stdio:'inherit'}).status!==0)console.log('沒有完成登入，之後可以在「設定 → AI 帳號」再試。');
    break;
   }
@@ -168,6 +223,8 @@ async function main(){
   for(const [file,key]of [[path.join(existingHome,'web/projects.json'),null],[path.join(old,'shared.json'),'team-chat.projects'],[path.join(old,'web/projects.json'),null]]){try{const data=JSON.parse(fs.readFileSync(file));groups.push(key?data[key]||[]:data);}catch(e){if(e.code!=='ENOENT')throw e;}}
   input.projects=mergeProjects(groups);input.legacyProjects=[...new Set([...(previous?.legacyProjects||[]),...groups.slice(1).flatMap(list=>list.map(p=>fs.realpathSync(p.folder)))])];
  }
+ const version=JSON.parse(fs.readFileSync(path.join(source,'package.json'),'utf8')).version+' · v'+clientNumber(buildOf(source)),installed=clientNumber(buildOf(existingHome));
+ console.log('Herdr 安裝程式 '+version+(installed?'（這台電腦目前是 v'+installed+'）':''));
  const interactive=flags.has('--confirm')&&!flags.has('--dry-run')&&process.stdin.isTTY;
  if(interactive)await installMissing({ask:yes});
  const tools={node:process.execPath};
@@ -178,19 +235,13 @@ async function main(){
  const plan=deploymentPlan(input,tools);console.log(JSON.stringify({mode:'background',dependencies:{command:'npm ci --omit=dev --ignore-scripts --no-audit --no-fund',lockfile:'package-lock.json',installScripts:false},files:plan.files.map(f=>f.target),links:plan.links,projects:input.projects?.length||0,drive:plan.config.driveRoot?'configured':'needs_login',miniMaxQuota:!!plan.config.miniMaxQuotaCli,launchAgents:plan.agents.map(a=>a.label)},null,2));
  if(flags.has('--dry-run')){console.log('Dry run：未寫入檔案、未啟動代理、未修改 Tailscale。');return;}
  if(flags.has('--confirm')){if(!process.stdin.isTTY)throw Error('請在主機互動式終端確認安裝。');if(!await yes('依上列範圍備份並安裝？')){console.log('已取消，未安裝。');return;}}
- const backup=applyDeployment(plan);console.log('備份：'+backup);
- const npm=findTool('npm');execFileSync(npm,['ci','--omit=dev','--ignore-scripts','--no-audit','--no-fund'],{cwd:plan.config.appHome,stdio:'inherit'});
- if(!flags.has('--no-start'))for(const a of plan.agents){
-  const domain='gui/'+process.getuid();let loaded=false;try{execFileSync('launchctl',['print',domain+'/'+a.label],{stdio:'ignore'});loaded=true;}catch{}
-  if(loaded){execFileSync('launchctl',['kickstart','-k',domain+'/'+a.label],{stdio:'inherit'});continue;}
-  let error;for(let n=0;n<8;n++){try{execFileSync('launchctl',['bootstrap',domain,a.target],{stdio:'pipe'});error=null;break;}catch(e){error=e;await delay(250);}}
-  if(error)throw Error('無法載入背景服務 '+a.label+'；請檢查使用者 LaunchAgent 與本機 logs，不需要 root。');
- }
+ const npm=findTool('npm'),build=buildOf(source);
+ await deploy(plan,{build,start:flags.has('--no-start')?null:startServices,fetchModules:cwd=>execFileSync(npm,['ci','--omit=dev','--ignore-scripts','--no-audit','--no-fund'],{cwd,stdio:'inherit',env:{...process.env,PATH:path.dirname(process.execPath)+path.delimiter+process.env.PATH}})});
  if(interactive)await signIn();
  if(!plan.config.driveRoot)console.log('Google Drive 尚未連線：完成官方桌面版登入，再以 --drive-root 指定串流資料夾。');
  if(!interactive||flags.has('--no-start')){console.log('背景服務已安裝。請依 README 將 Tailscale Serve /herdr 指向 http://127.0.0.1:'+plan.config.port+'。這不會啟用 Funnel。');return;}
  const address=plan.config.origin+'/herdr/',problem=await connectAddress({tailscale:tailscaleIdentity(),origin:plan.config.origin,port:plan.config.port,ask:yes}),line='='.repeat(60);
- console.log('\n'+line+'\n'+(problem?'Herdr 裝好了，但網址還沒接通：\n\n':'Herdr 裝好了，你的網址是：\n\n')+'   '+address+'\n\n'+(problem||'手機或其他電腦：先安裝 Tailscale 並登入同一個帳號，再打開這個網址。\n之後也能在 Herdr 的「設定」最上面找到，還有 QR code 可以掃。')+'\n'+line);
+ console.log('\n'+line+'\n'+(problem?'Herdr '+version+' 裝好了，但網址還沒接通：\n\n':'Herdr '+version+' 裝好了，你的網址是：\n\n')+'   '+address+'\n\n'+(problem||'手機或其他電腦：先安裝 Tailscale 並登入同一個帳號，再打開這個網址。\n之後也能在 Herdr 的「設定」最上面找到，還有 QR code 可以掃。')+'\n'+line);
  if(!problem)try{execFileSync('open',[address],{stdio:'ignore'});}catch{}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(error=>{console.error(error.message);process.exitCode=1;});

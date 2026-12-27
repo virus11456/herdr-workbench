@@ -2,14 +2,14 @@
 // a missing one from its vendor, and which online and local models they offer.
 // Anything already on this computer is left exactly as it is. Signing in is
 // always the owner's own step in the vendor's window; no credential is read.
-import fs from 'node:fs';import path from 'node:path';import os from 'node:os';import {spawn,execFile} from 'node:child_process';
+import fs from 'node:fs';import path from 'node:path';import os from 'node:os';import {spawn,execFile,execFileSync} from 'node:child_process';
 
 export const AI_TOOLS=[
  {name:'hc',label:'Herdr 核心',installer:'https://releases.herdr.dev/core/install.sh',shell:'/bin/sh',logins:[]},
  {name:'claude',label:'Claude',installer:'https://claude.ai/install.sh',shell:'/bin/bash',logins:[{id:'default',label:'登入',args:['auth','login']}]},
  {name:'codex',label:'ChatGPT（Codex）',installer:'https://chatgpt.com/codex/install.sh',shell:'/bin/sh',env:{CODEX_NON_INTERACTIVE:'true'},logins:[{id:'default',label:'登入',args:['login']}]},
  {name:'mcode',label:'MiniMax',installer:'https://filecdn.minimax.chat/public/install.sh',shell:'/bin/bash',logins:[{id:'global',label:'登入國際版',args:['login','--region','global']},{id:'cn',label:'登入中國版',args:['login']}]},
- {name:'agy',label:'Google（Antigravity）',installer:'https://antigravity.google/cli/install.sh',shell:'/bin/bash',logins:[{id:'default',label:'登入',args:[],note:'登入完成後，輸入 /exit 離開。'}]},
+ {name:'agy',label:'Google（Antigravity）',installer:'https://antigravity.google/cli/install.sh',shell:'/bin/bash',logins:[{id:'default',label:'登入',args:['login']}]},
 ];
 export const aiTool=name=>AI_TOOLS.find(tool=>tool.name===name)||null;
 const usable=file=>{try{fs.accessSync(file,fs.constants.X_OK);return fs.statSync(file).isFile();}catch{return false;}};
@@ -83,9 +83,21 @@ export async function installMissing({ask,log=console.log,find=toolPath,install=
  return{installed,failed};
 }
 export function loginOption(name,id){const tool=aiTool(name),option=tool?.logins.find(login=>login.id===(id||tool.logins[0]?.id));if(!option)throw Error('這個工具不需要或不支援登入。');return option;}
+// Google's own sign-in command arrived in 1.5.28. Before that the only way in is
+// its chat screen, which stays open until the owner leaves it.
+export function hasLoginCommand(version){
+ const [,...parts]=String(version||'').match(/(\d+)\.(\d+)\.(\d+)/)||[],need=[1,5,28];if(!parts.length)return false;
+ const at=need.findIndex((value,index)=>Number(parts[index])!==value);return at<0||Number(parts[at])>need[at];
+}
+export function loginSteps(name,id,file){
+ const option=loginOption(name,id);if(name!=='agy')return option;
+ let version='';try{version=execFileSync(file,['--version'],{encoding:'utf8',timeout:15000,stdio:['ignore','pipe','ignore']});}catch{}
+ return hasLoginCommand(version)?option:{...option,args:[],note:'接下來會打開 Google 的聊天畫面。看到自己的帳號就是登入好了，請輸入 /exit 再按 Enter 離開。'};
+}
 export function loginScript(name,id,{home=os.homedir()}={}){
- const tool=aiTool(name),option=loginOption(name,id),file=toolPath(name,{home});
+ const tool=aiTool(name),file=toolPath(name,{home});loginOption(name,id);
  if(!file)throw Error('請先安裝 '+tool.label+'。');
+ const option=loginSteps(name,id,file);
  return ['#!/bin/sh','clear',`echo ${quote('登入 '+tool.label+'：請照畫面指示，在瀏覽器登入你自己的帳號。'+(option.note||''))}`,'echo',
   [file,...option.args].map(quote).join(' '),'echo',`echo ${quote('結束了，可以關掉這個視窗，回到 Herdr 按「重新檢查」。')}`,''].join('\n');
 }

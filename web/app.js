@@ -9,7 +9,7 @@ import {createOutbox} from './outbox.mjs';
 import {mountHostSettings,modelName,sameModel} from './host-settings.mjs';
 'use strict';
 const $=id=>document.getElementById(id);
-const UI_BUILD='20261227-client66';
+const UI_BUILD='20261227-client67',versionLabel=build=>'v'+(String(build).match(/client(\d+)$/)?.[1]||'?');
 const legacyAgent='__coordinator__';
 const providers={claude:'Claude',codex:'Codex',minimax:'MiniMax',antigravity:'Google / Antigravity',local:'本地模型'};
 const providerName=value=>providers[value]||value||'代理';
@@ -819,7 +819,7 @@ function messageEntries(messages,timeline){
 }
 function render(){
  if($('team-dialog').open&&$('conversation-usage-section').open)renderUsage();
- $('workbench-version').textContent=state.appVersion?`版本 ${state.appVersion} · v66`:'版本待確認';
+ $('workbench-version').textContent=state.appVersion?`版本 ${state.appVersion} · ${versionLabel(state.uiBuild||UI_BUILD)}`:'版本待確認';
  renderNav();renderHead();renderStatus();const agent=currentAgent();renderSkillRequests(agent);
  renderAttention();renderTasks();
  const owner=selectedAgent||legacyAgent,timeline=state.timeline?.agent===owner?state.timeline:null;
@@ -972,7 +972,7 @@ function editAgent(agent=null){
 }
 $('manage-team').onclick=openTeam;
 $('close-dialog').onclick=$('cancel-dialog').onclick=()=>$('agent-dialog').close();
-const hostSettings=mountHostSettings({$,el,api});
+const hostSettings=mountHostSettings({$,el,api,version:versionLabel(UI_BUILD)});
 function showLocalPicker(){
  const local=$('agent-provider').value==='local';$('agent-local-label').hidden=$('agent-local-help').hidden=!local;
  if(local)hostSettings.loadLocalPicker(editingAgent?.local);
@@ -1232,7 +1232,7 @@ let notificationSub=null;
 async function notificationStatus(){
  const supported='Notification' in window&&'serviceWorker' in navigator&&'PushManager' in window;
  $('notification-diagnostics').textContent='版本 '+UI_BUILD+' · 系統權限：'+(supported?Notification.permission:'不支援');$('enable-notifications').disabled=!supported;$('notification-status').textContent=supported?'通知尚未開啟':'此瀏覽器不支援通知；iPhone 請從主畫面開啟 Herdr。';
- if(!supported)return;try{const reg=await navigator.serviceWorker.getRegistration();notificationSub=await reg?.pushManager.getSubscription();const s=notificationSub?await api('notifications',{action:'status',endpoint:notificationSub.endpoint}):null;$('notification-diagnostics').textContent+=' · 裝置訂閱：'+(notificationSub?'有':'無');$('enable-notifications').hidden=!!s?.subscribed;$('disable-notifications').hidden=!notificationSub;$('test-notifications').hidden=!s?.subscribed;$('notification-status').textContent=s?.subscribed?(s.lastError||'此對話通知已開啟；可傳送測試通知確認這台裝置實際收到。'):Notification.permission==='denied'?'通知已被此裝置封鎖，可到系統／瀏覽器設定調整；頁內提醒仍可用。':'尚未為此對話開啟通知。';}catch{$('notification-status').textContent='暫時無法讀取通知設定，請稍後再試。';}
+ if(!supported)return;try{const reg=await navigator.serviceWorker.getRegistration();notificationSub=await reg?.pushManager.getSubscription();const s=notificationSub?await api('notifications',{action:'status',endpoint:notificationSub.endpoint}):null;$('notification-diagnostics').textContent+=' · 裝置訂閱：'+(notificationSub?'有':'無');$('enable-notifications').hidden=!!s?.subscribed;$('disable-notifications').hidden=!notificationSub;$('test-notifications').hidden=!s?.subscribed;$('notification-status').textContent=s?.subscribed?(s.lastError||'這台裝置的通知已開啟；可傳送測試通知確認實際收到。'):Notification.permission==='denied'?'通知已被此裝置封鎖，可到系統／瀏覽器設定調整；頁內提醒仍可用。':'這台裝置還沒開啟通知。';}catch{$('notification-status').textContent='暫時無法讀取通知設定，請稍後再試。';}
 }
 $('enable-notifications').onclick=async()=>{
  const button=$('enable-notifications');button.disabled=true;let step='系統通知授權';
