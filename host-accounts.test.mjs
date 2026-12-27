@@ -47,6 +47,9 @@ test('the Mac installer asks before fetching Node.js and stops when told no',t=>
  const run=input=>{try{return execFileSync('/bin/sh',[install],{input,encoding:'utf8',env:{HOME:home,PATH:bin+':/usr/bin:/bin'}});}catch(error){return error.stdout+'|'+error.status;}};
  assert.match(run('n\n'),/已取消[^]*\|1$/);assert.equal(fs.existsSync(path.join(home,'downloaded')),false);
  assert.match(run(''),/已取消/);
+ // Its own copy from an earlier run is used, although an older one comes first.
+ program(path.join(home,'.local/node/bin/node'),'case "$1" in -p) echo true;; *) echo "started $*";; esac');
+ const again=run('');assert.match(again,/started setup\.mjs --confirm/);assert.doesNotMatch(again,/nodejs\.org/);assert.equal(fs.existsSync(path.join(home,'downloaded')),false);
 });
 test('the Tailscale address and account are read from its own status',()=>{
  assert.deepEqual(parseTailscale(JSON.stringify({Self:{DNSName:'mac.unit.ts.net.',UserID:7},User:{7:{LoginName:'owner@example.test'}}})),{origin:'https://mac.unit.ts.net',login:'owner@example.test'});

@@ -29,16 +29,16 @@ install_node() {
   mv "$work/node" "$HOME/.local/node"
   rm -rf "$work"
   trap - EXIT
-  # An older copy elsewhere must not shadow the one just installed.
-  export PATH="$HOME/.local/node/bin:$PATH"
 }
+# An older copy found first must not hide the one this installer fetched.
+use_own_node() { export PATH="$HOME/.local/node/bin:$PATH"; node_ready; }
 
-if ! node_ready; then
+if ! node_ready && ! use_own_node; then
   echo 'Herdr 需要 Node.js，這台電腦還沒有（或版本太舊）。'
   printf '要從 nodejs.org 下載官方版本嗎？ [y/N] '
   read -r answer || answer=
   case "$answer" in y|Y) ;; *) echo '已取消。你也可以自己從 https://nodejs.org/ 安裝，再重新開啟安裝器。'; exit 1;; esac
-  if ! install_node || ! node_ready; then
+  if ! install_node || ! use_own_node; then
     echo 'Node.js 沒有裝成功。請從 https://nodejs.org/ 安裝 Node.js 24 LTS，再重新開啟安裝器。'
     exit 1
   fi
