@@ -98,7 +98,7 @@ jobs:
             printf '{"client":%s,"version":"0.8.11-dev","file":"%s.zip","sha256":"%s","notes":["ci"]}' "$1" "$name" "$(shasum -a 256 "$site/$name.zip" | cut -d' ' -f1)" > "$site/latest.json"
             for file in service.json web/config.json; do "$node" -e 'const fs=require("fs"),f=process.argv[1];fs.writeFileSync(f,JSON.stringify({...JSON.parse(fs.readFileSync(f)),updateBase:"http://127.0.0.1:8099/"}))' "$home/$file"; done
             launchctl kickstart -k "gui/$(id -u)/dev.herdr.workbench-web"
-            for n in 1 2 3 4 5 6 7 8 9 10; do build && break; sleep 2; done
+            for n in $(seq 20); do test -n "$(build 2>/dev/null)" && return; sleep 2; done; echo "the service did not come back"; tail -20 "$home"/logs/*; return 1
           }
           finished() { for n in $(seq 80); do grep -q '"state":"running"' "$home/update-status.json" || { cat "$home/update-status.json"; echo; return; }; sleep 2; done; }
           publish 9001 ''
