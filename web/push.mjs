@@ -19,6 +19,7 @@ export function createPushStore({home,origin,send=webpush.sendNotification.bind(
  function add(subscription){const sub=validateSubscription(subscription),rows=list(),id=digest(sub.endpoint),old=rows.find(s=>s.id===id);if(!old&&rows.length>=32)throw Error('通知裝置已達上限。');const {scopes,...kept}=old||{},item={...kept,id,subscription:sub,seen:kept.seen||{},repliedAt:kept.repliedAt||now(),updatedAt:now()};save(file,[...rows.filter(s=>s.id!==id),item]);return{id,subscribed:true};}
  function remove(endpoint){const rows=list(),id=digest(String(endpoint));save(file,rows.filter(s=>s.id!==id));return{unsubscribed:true};}
  function status(endpoint){const own=list().find(s=>s.id===digest(String(endpoint)));return{subscribed:!!own,lastSentAt:own?.lastSentAt||null,lastError:own?.lastError||null};}
+ const devices=()=>list().map(({lastSentAt,lastError})=>({lastSentAt:lastSentAt||null,lastError:lastError||null}));
  async function sendOne(row,payload){const k=keys();await send(row.subscription,JSON.stringify(payload),{vapidDetails:{subject:origin,publicKey:k.publicKey,privateKey:k.privateKey},TTL:['reply','routine','draft'].includes(payload.kind)?3600:300,urgency:'normal',timeout:8000,contentEncoding:'aes128gcm'});}
  async function test(endpoint){const row=list().find(s=>s.id===digest(String(endpoint)));if(!row)throw Error('請先在此裝置開啟通知。');await sendOne(row,{kind:'test',title:'Herdr · 測試通知',body:'通知通道測試，沒有啟動代理或送出任務。',url:'/herdr/',tag:'herdr-test'});return{acceptedByPushService:true,deliveredToDevice:false};}
  const link=({project,chat,agent})=>'/herdr/?'+new URLSearchParams({project,...(chat?{chat}:{}),...(agent?{agent}:{})});
@@ -40,5 +41,5 @@ export function createPushStore({home,origin,send=webpush.sendNotification.bind(
    const current=list();if(!current.some(s=>s.id===row.id))continue;
    save(file,expired?current.filter(s=>s.id!==row.id):current.map(s=>s.id===row.id?{...s,seen:row.seen,repliedAt:row.repliedAt,replySentAt:row.replySentAt,lastSentAt:row.lastSentAt,lastError:row.lastError,retryAt:row.retryAt}:s));
   }}finally{running=false;}}
- return{publicKey:()=>keys().publicKey,add,remove,status,test,tick};
+ return{publicKey:()=>keys().publicKey,add,remove,status,devices,test,tick};
 }

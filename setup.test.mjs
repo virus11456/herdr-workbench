@@ -31,3 +31,13 @@ test('deployment plan ships every local module imported by the files it deploys'
  }
  assert.deepEqual(missing.map(file=>path.relative(home,file)),[],'modules imported by deployed files but missing from the deployment plan');
 });
+test('every AI tool that can be is told to ask before something is sent, next to what the owner set up',t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'workbench-guard-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const home=path.join(root,"app's home"),bin=path.join(root,'bin'),project=path.join(root,'project'),google=path.join(root,'google.json'),minimax=path.join(root,'minimax.json');fs.mkdirSync(project);
+ fs.writeFileSync(google,JSON.stringify({mine:{PreToolUse:[{matcher:'x',hooks:[]}]}}));fs.writeFileSync(minimax,JSON.stringify({enabled:true,hooks:{PreToolUse:[{matcher:'bash',hooks:[{type:'command',name:'Mine',command:'true'}]},{matcher:'*',hooks:[{type:'command',name:'Herdr guard',command:'old'}]}]}}));
+ const plan=deploymentPlan({home,bin,core:path.join(root,'core'),antigravityHooks:google,minimaxHooks:minimax,launchAgents:path.join(root,'agents'),origin:'https://unit.tail.test',login:'owner@example.test',projectRoot:project},Object.fromEntries(['node','hc','claude','codex','mcode'].map(n=>[n,path.join(bin,n)])));
+ const file=target=>JSON.parse(plan.files.find(f=>f.target===target).content),claude=file(path.join(home,'team-claude-settings.json'));
+ assert.equal(claude.hooks.PreToolUse.length,1);assert.equal(claude.hooks.PreToolUse[0].hooks[0].onFailure,'block');assert.match(claude.hooks.PreToolUse[0].hooks[0].command,/guard\.mjs' 'claude'$/);assert(claude.hooks.Stop.length);
+ assert.deepEqual(file(google).mine,{PreToolUse:[{matcher:'x',hooks:[]}]});assert.match(file(google)['herdr-workbench-guard'].PreToolUse[0].hooks[0].command,/antigravity'$/);
+ assert.deepEqual(file(minimax).hooks.PreToolUse.map(group=>group.hooks[0].name),['Mine','Herdr guard']);
+});

@@ -8,9 +8,11 @@ import {blobLooks,createBlob} from './blob.mjs';
 import {createOutbox} from './outbox.mjs';
 import {mountHostSettings,modelName,sameModel} from './host-settings.mjs';
 import {mountCards,workLine} from './cards.mjs';
+import {mountHealth} from './health.mjs';
+import {mountSearch} from './search.mjs';
 'use strict';
 const $=id=>document.getElementById(id);
-const UI_BUILD='20261227-client68',versionLabel=build=>'v'+(String(build).match(/client(\d+)$/)?.[1]||'?');
+const UI_BUILD='20261227-client69',versionLabel=build=>'v'+(String(build).match(/client(\d+)$/)?.[1]||'?');
 const legacyAgent='__coordinator__';
 const providers={claude:'Claude',codex:'Codex',minimax:'MiniMax',antigravity:'Google / Antigravity',local:'本地模型'};
 const providerName=value=>providers[value]||value||'代理';
@@ -397,13 +399,13 @@ function mergeTimeline(...pages){
  const byId=new Map(pages.flat().map(message=>[message.timelineId,message]));
  return [...byId.values()].sort((a,b)=>a.timelineAt-b.timelineAt||a.timelineOrder-b.timelineOrder||a.timelineIndex-b.timelineIndex);
 }
-$('earlier-messages').onclick=async()=>{
+async function loadEarlier(until=null){
  const timeline=state?.timeline,agent=selectedAgent||legacyAgent,before=olderMessages.length?historyBefore:timeline?.before;
  if(historyLoading||state?.provisional||!before||timeline?.agent!==agent)return;
  const scope={...selection},button=$('earlier-messages');
  historyLoading=button.disabled=true;
  try{
-  const page=await api('history?'+new URLSearchParams({...scope,agent,before}));
+  const page=await api('history?'+new URLSearchParams({...scope,agent,before,...(until?{until}:{})}));
   if(scope.project!==selection.project||page.agent!==(selectedAgent||legacyAgent))return;
   const feed=$('feed'),height=feed.scrollHeight,top=feed.scrollTop;
   olderMessages=mergeTimeline(page.messages,olderMessages,state.timeline.messages);
@@ -411,7 +413,27 @@ $('earlier-messages').onclick=async()=>{
   render();feed.scrollTop=top+feed.scrollHeight-height;
  }catch(error){notice(error.message);}
  finally{historyLoading=button.disabled=false;}
-};
+}
+$('earlier-messages').onclick=()=>loadEarlier();
+const messageNode=id=>$('messages').querySelector('[data-message-key="'+CSS.escape('message:'+id)+'"]');
+let openingFound=null;
+async function openFound(found){
+ openingFound=found;
+ await switchChat(found.project,null,found.agent);
+ const here=()=>openingFound===found&&found.project===selection.project&&found.agent===(selectedAgent||legacyAgent);
+ // The conversation may still be arriving, or an earlier page may be on its way.
+ for(let tries=0;here()&&!messageNode(found.key)&&(historyLoading||state?.provisional||state?.timeline?.agent!==found.agent)&&tries<60;tries++)await new Promise(done=>setTimeout(done,100));
+ if(!here())return;
+ if(!messageNode(found.key))await loadEarlier(found.key);
+ if(!here())return;
+ const node=messageNode(found.key);if(!node){notice('這則訊息現在找不到，請再搜尋一次。');return;}
+ if(node.tagName==='DETAILS')node.open=true;
+ node.scrollIntoView({block:'center'});node.classList.remove('found');void node.offsetWidth;node.classList.add('found');setTimeout(()=>node.classList.remove('found'),2600);
+}
+const search=mountSearch({$,el,api,when:time=>time?momentText(time):'',open:found=>openFound(found).catch(error=>notice(error.message)),place:({project:id,agent,kind,speaker})=>{
+ const project=projectById(id),group=project?.groups?.find(item=>groupKey(item.id)===agent),name=who=>who===legacyAgent?project?.coordinatorName||'領頭羊':project?.agents.find(item=>item.id===who)?.name||'已離開的成員';
+ return{title:(group?.name||name(agent))+(state.projects.length>1&&project?' · '+project.name:''),speaker:kind==='user'?'你':kind==='card'?'確認卡':speaker&&(group||speaker!==agent)?name(speaker):''};
+}});
 window.addEventListener('popstate',()=>{
  const params=new URLSearchParams(location.search);
  switchChat(params.get('project')||selection.project,params.get('chat'),params.get('agent'),false);
@@ -553,7 +575,7 @@ function renderNav(){
  const query=$('search').value.toLocaleLowerCase().trim(),entries=navEntries(query),key=JSON.stringify(entries.map(e=>e.signature));
  if(key===navSnapshot)return;navSnapshot=key;
  reconcileNav('nav',entries);
- const empty=$('nav-empty');empty.hidden=entries.length>0;empty.textContent=query?'找不到符合的專案或成員，換個關鍵字試試。':'按右上角 ＋ 建立第一個專案。';
+ const empty=$('nav-empty');empty.hidden=entries.length>0;empty.textContent=query?'沒有這個名字的專案或成員。':'按右上角 ＋ 建立第一個專案。';
 }
 function openAddMenu(button,projectId=selection.project){
  const project=projectById(projectId),run=async action=>{if(projectId!==selection.project)await switchChat(projectId);action();};
@@ -741,6 +763,7 @@ function renderSkillRequests(agent){
  if(next&&!document.querySelector('dialog[open]'))openSkillConsent(next);
 }
 function updateMessageNode(row,entry,previous){
+ row.dataset.messageKey=entry.key;
  if(entry.kind!=='message'){if(entry.text!==previous?.text)row.textContent=entry.text;return;}
  if(entry.variant==='peer'){
   if(!previous){const summary=el('summary'),line=el('span','peer-line');summary.append(avatar(entry.m.from),el('strong','peer-route'),line);row.className='peer-exchange';row.append(summary);}
@@ -754,7 +777,6 @@ function updateMessageNode(row,entry,previous){
   const bubble=el('div','message-bubble');if(entry.role)bubble.append(el('div','message-role'));
   bubble.append(el('div','message-foot'));row.append(bubble);previous=null;
  }
- row.dataset.messageKey=entry.key;
  if(entry.m.messageId)row.dataset.messageId=entry.m.messageId;
  const bubble=row.querySelector('.message-bubble'),foot=bubble.querySelector('.message-foot');
  if(!previous||entry.meta!==previous.meta){
@@ -798,12 +820,13 @@ const reconcileMessages=createMessageList($('messages'),{create:createMessageNod
 function renderStatus(){
  const agent=currentAgent(),live=agent?terminalFor(agent):state?.terminals.find(t=>t.address===state.control?.terminal);
  const text=stateConnectionError?'連線暫時中斷，正在重新連線':!state?'正在連線…':state.provisional?'':state.coreError||
-  (!state.project?'':!state.appOpen?(state.backendMode==='background'?'背景服務未就緒，請查看主機設定':'請在主機開啟 Herdr，面板才會處理訊息'):currentGroup()?'':
+  (!state.project?'':!state.appOpen?(state.backendMode==='background'?'背景服務沒有在運作，訊息會先排著等':'請在主機開啟 Herdr，面板才會處理訊息'):currentGroup()?'':
    agent?(state.registrationPendingAgents?.includes(agent.id)?'啟動結果待核對':state.stoppedAgents?.includes(agent.id)?agent.name+' 沒有成功啟動':''):
    state.startupUncertain?'啟動結果尚未確認，已暫停重試；請在主機核對原代理':state.startupStopped?'總控啟動已停止，等待你重新開啟':live&&state.coordinatorReady===false&&!state.coordinatorParked?'總控尚未就緒，請在主機查看登入或資料夾信任提示':'');
  $('status').textContent=text;
  const retry=$('retry-start');retry.hidden=!state||state.provisional||!!currentGroup()||(agent?!(state.stoppedAgents||[]).includes(agent.id):!state.startupStopped);
  retry.textContent=agent?(state.registrationPendingAgents?.includes(agent.id)?'核對啟動結果':'重新開啟'):'重新開啟總控';
+ $('open-health').hidden=!state||!!state.provisional||!stateConnectionError&&!state.coreError&&!(state.project&&!state.appOpen&&state.backendMode==='background');
  $('statusbar').hidden=!text&&retry.hidden;
 }
 let headSnapshot='';
@@ -970,7 +993,7 @@ $('composer').onsubmit=async e=>{
  }catch(error){attachmentRetries.add(key);if(error.uncertain)uncertainSends.set(pending.id,{key,scope,text,files:[...files],agentId:agent?.id||null,name});if(draftKey()===key)notice(error.message);}
  finally{uploading.delete(key);updateSend();renderReplyProgress();scheduleRefresh();clientUpgrade.attempt();}
 };
-$('search').oninput=renderNav;
+$('search').oninput=()=>{renderNav();search.input($('search').value);};
 $('sidebar-toggle').onclick=()=>{if(matchMedia('(max-width:760px)').matches)document.body.classList.toggle('show-sidebar');else document.body.classList.toggle('hide-sidebar');};
 $('details-toggle').onclick=()=>{$('team-dialog').close();details=!details;$('details-toggle').textContent=details?'一般對話':'詳細紀錄';render();};
 async function openAgentSettings(id){
@@ -1004,6 +1027,12 @@ function editAgent(agent=null){
 $('manage-team').onclick=openTeam;
 $('close-dialog').onclick=$('cancel-dialog').onclick=()=>$('agent-dialog').close();
 const hostSettings=mountHostSettings({$,el,api,version:versionLabel(UI_BUILD)});
+const health=mountHealth({$,el,api,enableNotifications:()=>$('enable-notifications').onclick(),device:async()=>{
+ if(!('Notification' in window&&'serviceWorker' in navigator&&'PushManager' in window))return'unsupported';
+ if(Notification.permission==='denied')return'blocked';
+ try{const sub=await(await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();return sub&&(await api('notifications',{action:'status',endpoint:sub.endpoint})).subscribed?'on':'off';}catch{return'off';}
+}});
+$('open-health').onclick=()=>{$('manage-team').click();health.open();};
 function showLocalPicker(){
  const local=$('agent-provider').value==='local';$('agent-local-label').hidden=$('agent-local-help').hidden=!local;
  if(local)hostSettings.loadLocalPicker(editingAgent?.local);
@@ -1078,7 +1107,7 @@ $('group-form').onsubmit=async e=>{
 $('project-cancel').onclick=()=>$('project-dialog').close();
 $('project-form').onsubmit=async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;$('project-create-error').textContent='';try{const result=await api('project',{name:$('project-name').value.trim()});$('project-dialog').close();await refresh();await switchChat(result.project,result.chat);notice('');}catch(error){$('project-create-error').textContent=error.message;}finally{button.disabled=false;}};
 
-$('search-toggle').onclick=()=>{const show=$('search-wrap').hidden;$('search-wrap').hidden=!show;if(show)$('search').focus();else{$('search').value='';renderNav();}};
+$('search-toggle').onclick=()=>{const show=$('search-wrap').hidden;$('search-wrap').hidden=!show;if(show)$('search').focus();else{$('search').value='';search.hide();renderNav();}};
 const projectEditor=$('project-edit-dialog');
 function openProjectEditor(projectId){
  const project=state?.projects.find(p=>p.id===projectId);

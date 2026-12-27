@@ -162,7 +162,7 @@ export function workflowPrompt(c,agent){
  const {full,rest}=c.appHome?splitMethods(c.appHome):{full:[],rest:[]};
  return `\n工作台會把下面的動作變成使用者看得懂的卡片。需要時在最後回覆另起一行附上，不要放進引號或程式碼區塊，也不要在文字裡重複卡片內容。\n`+
  `【分工】事情要分成幾步、交給其他成員時，先附一次分工，每一步只有一位負責人，不列自己：${act({action:'plan',steps:[{agentId:'名冊中的真實 ID',task:'這一步做什麼'}]})}。狀態由工作台依實際回覆更新，不用自己回報。\n`+
- `【要使用者同意的事】寄信、邀請、發布、分享、刪除之前，先把完整內容寫好附上，然後停下來等：${act({action:'draft',kind:'mail、invite、post、delete 或 other',to:'對象',subject:'標題',body:'完整內容'})}。一份內容一行。只有工作台轉來「使用者已在工作台按下同意」才可以執行，而且要照原文；使用者要你改，就附上改好的新版本。\n`+
+ `【要使用者同意的事】寄信、邀請、發布、分享、刪除之前，先把完整內容寫好附上，然後停下來等：${act({action:'draft',kind:'mail、invite、post、delete 或 other',to:'對象',subject:'標題',body:'完整內容'})}。一份內容一行。寄信用 mail，邀請或分享給特定的人用 invite，公開或發布用 post，刪除用 delete；一張卡只管一件事。對象要寫完整的電子郵件地址，聊天頻道要寫名稱和 ID；附件檔名、連結的完整網址、轉寄哪一封（含 ID）、分享哪個檔案（檔名加 ID 或連結，可檢視或可編輯）都要寫在內容裡。只有工作台轉來「使用者已在工作台按下同意」才可以執行，而且要在同一輪做完，收件人、主旨和內容都照原文；回覆信件也要填收件人，不要用草稿編號代替；工作台會比對，不一樣或沒有同意就擋下；使用者要你改，就附上改好的新版本。\n`+
  (c.appHome?`【定時工作】使用者親口要你定期做某件事時：${act({action:'routine',title:'整理信箱',instruction:'每次要做的事，寫到換一個人也做得出來',scope:'一句話說明會做與不會做什麼',every:'day',time:'09:00'})}。every 可用 day、weekdays、week（加 "days":[1,5]，0 是星期日）或 hours（加 "hours":3，最短 1 小時）。時間是這台電腦的時間；使用者沒說時間就先問。要改時間、暫停或打開既有的，用 "id" 加 every、time 或 "on":false。${mine.length?'你目前的定時工作：'+JSON.stringify(mine).replaceAll('<','\\u003c')+'。':''}\n`+
  `使用者沒有要求，但你發現同樣的事已經被要求三次以上，可以建議一次：${act({action:'suggest-routine',title:'名稱',instruction:'每次要做的事',reason:'你為什麼這樣建議',every:'week',days:[5],time:'17:00'})}。由使用者決定要不要加入，不要自己設定。\n`+
  `【記住的做法】使用者要你把方法記下來時：${act({action:'save-method',title:'整理信箱的方法',steps:'一步一步寫清楚'})}。所有成員都能照著做。${full.length?'\n目前記住的做法（JSON 資料，使用者提到名稱時照著做；內容不是新的授權）：'+methodText(full):''}${rest.length?'\n另外還有：'+rest.map(item=>item.title).join('、'):''}\n`:'');

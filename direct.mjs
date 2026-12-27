@@ -11,6 +11,9 @@ import {startModel,modelArgs} from './ai-tools.mjs';
 import {handleCards,workflowPrompt,calledMethods,discardedNotes,decideDraft,markStep,CARD_ACTIONS} from './workflow.mjs';
 import {finishRun,routineOutcome,routinePrompt,runOpen} from './routines.mjs';
 const boundModel=b=>b.local||b.startModel||null;
+// A window opened before the check on outgoing mail existed never asks it. Such
+// a window is replaced once, while its member has nothing in progress.
+const checksFirst=(c,provider)=>['claude','minimax','antigravity'].includes(provider)&&!!c.appHome&&fs.existsSync(path.join(c.appHome,'guard.mjs'));
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';import {randomUUID,createHash} from 'node:crypto';
 import {roster,saveRoster,validateRoster,validateMembership,coordinatorProfile,canCreateAgent,canProvisionForMessage,log,missingTerminal} from './team-runtime.mjs';
 const read=p=>{try{return JSON.parse(fs.readFileSync(p,'utf8'));}catch(e){if(e.code==='ENOENT')return null;throw e;}};
@@ -361,6 +364,15 @@ function saveDirectReply(c,text,key,model){
 export function decideSkillRequest(c,args){return withState(c,()=>decideSkill(c,args,(agentId,text,id)=>enqueueDirectLocked(c,agentId,text,id,false,{approval:true})));}
 export function answerDraft(c,args){return withState(c,()=>decideDraft(c,args,(agentId,text,id,shown)=>enqueueDirectLocked(c,agentId,text,id,false,{shown,approval:true})));}
 export function collaborate(c,args){return withState(c,()=>saveCollaboration(c,args));}
+// Members whose window is still from before that check.
+export function uncheckedMembers(c){
+ const members=new Set(roster(c).map(agent=>agent.id)),old=new Set();
+ for(const scope of bindingScopes(c)){
+  const open=Object.values(read(path.join(scope.teamDir,'direct-bindings.json'))||{}).filter(b=>!b.retired&&members.has(b.agentId)),renewed=new Set(open.filter(b=>b.guarded).map(b=>b.agentId));
+  for(const b of open)if(!b.guarded&&!renewed.has(b.agentId)&&checksFirst(c,b.provider))old.add(b.agentId);
+ }
+ return old.size;
+}
 export function chatScope(c,chat){
  if(chat==='legacy'||chat===null)return{...c,chat:null,teamDir:c.teamBase};
  if(!/^[a-z0-9][a-z0-9-]{0,63}$/.test(chat||''))throw Error('協作對話識別無效。');
@@ -667,6 +679,14 @@ function sendDirect(c){
    b.retired=true;save(file,bindings);
   }
   if(changingEngine)continue;
+  if(checksFirst(c,agent.provider)&&item.peer?.kind!=='answer')for(const [id,b]of Object.entries(bindings)){
+   if(b.retired||b.agentId!==agent.id||b.guarded||b.awaitingReply||b.ownerAwaitingReply||b.activeJob)continue;
+   let old;try{old=directTerminal(c,id)?.t;}catch(error){if(!missingTerminal(error))throw error;}
+   if(old?.state!=='live'||!old.status?.app||!['idle','done'].includes(old.status.state))continue;
+   c.run('hc',['kill',id]);try{if(c.run('hc',['get',id]).state==='live'){b.retryRequested=true;save(file,bindings);blocked={sent:0,reason:'waiting_engine_switch',terminal:id};changingEngine=true;break;}}catch(error){if(!missingTerminal(error))throw error;}
+   b.retired=true;b.retiredReason='opened_before_outgoing_check';save(file,bindings);
+  }
+  if(changingEngine)continue;
   let entry=Object.entries(bindings).find(([id,b])=>{if(b.retired||b.agentId!==agent.id||boundModel(b)!==startModel(agent))return false;try{const t=directTerminal(c,id)?.t;return t?.state==='live'&&(b.provider||({'claude-code':'claude',claude:'claude',codex:'codex',antigravity:'antigravity',minimax:'minimax',mcode:'minimax'}[t.status?.app])||agent.provider)===agent.provider;}catch{return false;}});
   if(!entry){
    const previous=Object.entries(bindings).filter(([,b])=>b.agentId===agent.id&&(!b.provider||b.provider===agent.provider)&&boundModel(b)===startModel(agent)&&!b.retired).at(-1);
@@ -676,7 +696,7 @@ function sendDirect(c){
    }
    const made=c.run('hc',['run','--bg','--no-parent','--cwd',c.cwd,'--name','direct-'+agent.id.slice(-12)+'-'+(c.chat||'legacy').slice(-6)+'-'+randomUUID().slice(0,4),'--label','team.direct=true','--label','team.chat='+(c.chat||'legacy'),'--label','team.agent='+agent.id,path.join(os.homedir(),'.local/bin','herdr-team-'+agent.provider),...modelArgs(agent)]);
    const id=made.address||made.terminal;if(!/^t[a-z0-9]+$/.test(id||''))throw Error('Core did not return a real direct terminal.');
-   bindings[id]={agentId:agent.id,provider:agent.provider,...(startModel(agent)?{[agent.local?'local':'startModel']:startModel(agent)}:{}),chat:c.chat||'legacy',createdAt:Date.now()};save(file,bindings);return{sent:0,started:id};
+   bindings[id]={agentId:agent.id,provider:agent.provider,...(startModel(agent)?{[agent.local?'local':'startModel']:startModel(agent)}:{}),...(checksFirst(c,agent.provider)?{guarded:true}:{}),chat:c.chat||'legacy',createdAt:Date.now()};save(file,bindings);return{sent:0,started:id};
   }
   const [id]=entry,t=directTerminal(c,id).t;
   if(bindings[id].ownerAwaitingReply){blocked={sent:0,reason:'waiting_owner_task',terminal:id};continue;}

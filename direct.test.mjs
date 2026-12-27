@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import path from 'node:path';import os from 'node:os';
-import {context,saveRoster,captureReply,switchAgentModel,roster,appointAgent,enqueueChat,drainChats} from './team-runtime.mjs';import {enqueueDirect,drainDirect,collaborate,drainCollaboration,directReply,retryDirect} from './direct.mjs';import {agyReply} from './agy-reply.mjs';import {createHash} from 'node:crypto';
+import {context,saveRoster,captureReply,switchAgentModel,roster,appointAgent,enqueueChat,drainChats} from './team-runtime.mjs';import {uncheckedMembers,enqueueDirect,drainDirect,collaborate,drainCollaboration,directReply,retryDirect} from './direct.mjs';import {agyReply} from './agy-reply.mjs';import {createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';import {promisify} from 'node:util';
 import {minimaxReply} from './minimax-reply.mjs';
 function fixture(t){const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'herdr-direct-unit-')));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));const c=context(root,null,null,'unit-chat',{headless:true,stateRoot:path.join(root,'private')});saveRoster(c,[{id:'engineer',name:'Engineer',provider:'codex',level:'worker'}]);return{c,root};}
@@ -362,4 +362,17 @@ test('a review job whose source agent is busy is reported pending, not silently 
  assert.equal(JSON.parse(fs.readFileSync(path.join(c.teamDir,'collaborations.json')))[job.id].notified,false);
  sourceState='idle';const delivered=drainCollaboration(c);assert.equal(delivered.sent,1);assert.equal(delivered.pending,0);
  assert.equal(JSON.parse(fs.readFileSync(path.join(c.teamDir,'collaborations.json')))[job.id].notified,true);
+});
+test('a window opened before outgoing mail was checked is replaced once, and never in the middle of something',t=>{
+ const {c,root}=fixture(t),live=new Map(),killed=[];let made=0,state='idle',slow=false;c.appHome=root;fs.writeFileSync(path.join(root,'guard.mjs'),'');
+ saveRoster(c,[{id:'engineer',name:'Engineer',provider:'claude',level:'worker'}]);
+ c.run=(_cmd,[verb,id,...args])=>{if(verb==='ls')return{terminals:[...live.keys()].map(address=>({address}))};if(verb==='run'){const address='tnew'+(++made);live.set(address,'live');return{address};}if(verb==='kill'){killed.push(id);if(!slow)live.set(id,'finished');return{ok:true};}
+  if(verb==='get')return{address:id,cwd:c.cwd,parent:null,state:live.get(id),turn:1,status:{app:'claude-code',state},labels:{'team.direct':'true','team.agent':'engineer','team.chat':c.chat}};if(verb==='send')return{ok:true};throw Error('Unexpected '+verb);};
+ const file=path.join(c.teamDir,'direct-bindings.json'),old=more=>{fs.mkdirSync(c.teamDir,{recursive:true});live.set('told','live');fs.writeFileSync(file,JSON.stringify({told:{agentId:'engineer',provider:'claude',chat:c.chat,...more}}));};
+ old({awaitingReply:true});enqueueDirect(c,'engineer','Hello','aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
+ assert.equal(drainDirect(c).reason,'waiting_reply_capture');old({});state='working';drainDirect(c);assert.deepEqual(killed,[]);
+ state='idle';slow=true;assert.deepEqual(drainDirect(c),{sent:0,reason:'waiting_engine_switch',terminal:'told'},'nothing is sent into a window that is closing');assert.equal(uncheckedMembers(c),1);
+ slow=false;killed.length=0;const started=drainDirect(c).started;assert.match(started,/^tnew/);assert.deepEqual(killed,['told']);assert.equal(uncheckedMembers(c),0);
+ const bindings=JSON.parse(fs.readFileSync(file,'utf8'));assert.equal(bindings.told.retired,true);assert.equal(bindings[started].guarded,true);
+ assert.equal(drainDirect(c).sent,1);assert.equal(made,1);assert.deepEqual(killed,['told']);
 });

@@ -103,3 +103,29 @@ test('the outbox never resends by itself and forgets a message once the conversa
 test('portraits are stable and differ within one project',()=>{
  const ids=['a','b','c','d','e','f'],looks=blobLooks(ids);assert.equal(new Set([...looks.values()].map(l=>l.color)).size,6);assert.deepEqual(blobLooks(ids).get('c'),looks.get('c'));assert.match(bodyPath(8),/^M[\d. ]+(Q[\d. ]+){8}Z$/);
 });
+
+test('searching finds what was said in every project, letters included, and leads to the exact line',async t=>{
+ const f=await fixture(t),row=(kind,target,text,more={})=>({kind,direct:true,target,agentId:target,text,time:new Date(Date.now()-5000).toISOString(),...more});
+ f.write(f.folder,'one',[row('user','amy','幫我整理王先生的報價'),{...reply('amy','只是例行檢查，報價沒有變'),quiet:true},row('reply','removed','王先生報價'),{kind:'delivery',messageId:'x',delivery:'sent',text:'王先生報價'},
+  ...Array.from({length:260},(_,i)=>reply('amy','閒聊 '+i,i)),row('card','amy','寫好一封信',{card:{type:'draft',id:'d1'}})]);
+ f.write(f.other,'two',[reply('bob','王先生報價已經寄出')]);
+ const c=f.scope(f.folder,null);fs.writeFileSync(path.join(c.teamBase,'drafts.json'),JSON.stringify([{id:'d1',to:'wang@example.test',subject:'合作提案',body:'附上新的價目表'}]));
+ const found=(await f.get('search?q='+encodeURIComponent('王先生報價'))).body;
+ assert.deepEqual(found.results.map(item=>[item.project,item.agent,item.key,item.kind]),[[f.B,'bob','two:0','reply'],[f.A,'amy','one:0','user']]);
+ assert(found.results[0].snippet.some(part=>part.hit));assert(!('row' in found.results[0]));
+ assert.deepEqual((await f.get('search?q='+encodeURIComponent('價目表'))).body.results.map(item=>item.kind),['card']);
+ assert.deepEqual((await f.get('search?q='+encodeURIComponent('王'))).body.results,[]);
+ const opened=(await f.get('timeline?project='+f.A+'&agent=amy')).body.timeline;assert(!opened.messages.some(m=>m.timelineId==='one:0'));
+ const until=key=>f.get('history?project='+f.A+'&chat=one&agent=amy&before='+opened.before+'&until='+key),page=await until('one:0');
+ assert.equal(page.body.messages[0].timelineId,'one:0');assert.equal(page.body.before,null);assert.equal(page.body.messages.length+opened.messages.length,263,'nothing is left out between the two');
+ assert.equal((await until('one:9999')).status,404);assert.equal((await until('../x')).status,400);
+});
+
+test('the health check reports the host and only repairs what it names',async t=>{
+ let started=0;const f=await fixture(t,{accounts:{list:async()=>({accounts:[{name:'claude',label:'Claude',state:'signed_out',account:null,logins:[{id:'default',label:'登入'}]}]})},startQueue:async()=>{started++;},guardedTools:()=>({claude:true}),awake:{status:()=>({supported:true,on:false}),stop(){}}});
+ const items=Object.fromEntries((await f.get('health')).body.items.map(item=>[item.id,item]));
+ assert.equal(items.service.state,'bad');assert.equal(items.core.state,'good');assert.equal(items.awake.state,'warn');assert.equal(items.guard.state,'good');assert.equal(items.notifications.state,'warn');
+ assert.equal((await f.get('health?part=accounts')).body.items[0].state,'bad');
+ assert.equal((await f.post('health',{action:'service'},'wrong')).status,403);assert.equal((await f.post('health',{action:'other'})).status,400);assert.equal(started,0);
+ assert.equal((await f.post('health',{action:'service'})).status,200);assert.equal(started,1);
+});
