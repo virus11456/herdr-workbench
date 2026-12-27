@@ -23,7 +23,14 @@ export function localServerText({label,running,locked,models}){
  const usable=models.filter(item=>!item.cloud).length;
  return label+'：'+(usable?'找到 '+usable+' 個模型':'已開啟，但還沒有下載模型');
 }
-export function mountHostSettings({$,el,api,confirmText=text=>globalThis.confirm(text)}){
+export function updateText({supported,current,available,running,failed,error}){
+ if(!supported)return'';
+ if(running)return'正在更新，大約需要一兩分鐘。可以先關掉這一頁，對話都會保留。';
+ if(failed)return'上次沒有更新成功：'+failed;
+ if(available)return'有新版本 v'+available.client;
+ return error||(current?'已經是最新版':'');
+}
+export function mountHostSettings({$,el,api,version='',confirmText=text=>globalThis.confirm(text)}){
  let timer;
  const row=(title,state,tone,...actions)=>{
   const item=el('div','host-row'),copy=el('div','host-copy'),buttons=el('div','host-actions');
@@ -84,7 +91,28 @@ export function mountHostSettings({$,el,api,confirmText=text=>globalThis.confirm
   $('address-copy').onclick=async()=>{try{await navigator.clipboard.writeText(url);say('address-copy','已複製');}catch{say('address-copy','請長按上面的網址複製');}setTimeout(()=>say('address-copy','複製網址'),2500);};
   $('address-card').hidden=false;
  }
- $('manage-team').addEventListener('click',showAddress);
+ // Keeping awake and updating belong to the Mac, whichever device asks.
+ async function showAwake(saved){
+  try{const {supported,on}=saved||await api('awake');$('awake-row').hidden=!supported;$('keep-awake').checked=on;}catch{}
+ }
+ $('keep-awake').onchange=async()=>{try{showAwake(await api('awake',{on:$('keep-awake').checked}));}catch(error){$('keep-awake').checked=!$('keep-awake').checked;say('awake-note',error.message);}};
+ let updateTimer;
+ function showUpdate(update){
+  const {supported,available,running,auto}=update;clearTimeout(updateTimer);
+  $('keeper-version').textContent=version+(available&&!running?' · 有新版本':'');$('keeper-version').classList.toggle('new',!!available&&!running);
+  say('update-state',updateText(update));$('update-start').hidden=!available||running;$('update-check').hidden=!supported||!!available||running;
+  $('update-auto-row').hidden=!supported;$('update-auto').checked=auto;
+  $('update-notes').hidden=!available?.notes.length;$('update-notes').replaceChildren(...(available?.notes||[]).map(note=>el('li','',note)));
+  updateTimer=setTimeout(loadUpdate,running?4000:60*60_000);
+ }
+ // The service restarts in the middle of an update, so a missed answer is normal.
+ async function loadUpdate(){try{showUpdate(await api('update'));}catch{clearTimeout(updateTimer);updateTimer=setTimeout(loadUpdate,5000);}}
+ const updateAction=(id,action)=>{$(id).onclick=async()=>{$(id).disabled=true;try{const update=await action();if(update)showUpdate(update);}catch(error){say('update-state',error.message);}finally{$(id).disabled=false;}};};
+ updateAction('update-check',()=>{say('update-state','正在檢查…');return api('update?check=1');});
+ updateAction('update-start',()=>confirmText('現在更新 Herdr？\n會重新啟動一兩分鐘，對話和設定都會保留。')?api('update',{action:'start'}):null);
+ $('update-auto').onchange=async()=>{try{showUpdate(await api('update',{action:'auto',auto:$('update-auto').checked}));}catch(error){$('update-auto').checked=!$('update-auto').checked;say('update-state',error.message);}};
+ $('keeper-version').textContent=version;loadUpdate();
+ $('manage-team').addEventListener('click',()=>{showAddress();showAwake();loadUpdate();});
  for(const [id,load]of [['accounts-section',loadAccounts],['connections-section',loadConnections],['memory-section',loadMemory]])
   $(id).addEventListener('toggle',()=>{if($(id).open)load();else if(id==='accounts-section')clearTimeout(timer);});
  $('account-refresh').onclick=()=>{say('account-result','');loadAccounts();};

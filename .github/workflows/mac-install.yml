@@ -3,7 +3,7 @@ name: Fresh Mac install
 # from the vendors, signs in to nothing and starts no agent.
 on:
   pull_request:
-    paths: [Install.command, setup.mjs, package.json, package-lock.json, ai-tools.mjs, host-accounts.mjs, agent-status.mjs, .github/workflows/mac-install.yml]
+    paths: [Install.command, setup.mjs, package.json, package-lock.json, ai-tools.mjs, host-accounts.mjs, agent-status.mjs, host-options.mjs, app-update.mjs, self-update.mjs, .github/workflows/mac-install.yml]
 permissions:
   contents: read
 jobs:
@@ -36,6 +36,7 @@ jobs:
           LANG=en_US.UTF-8 expect "$RUNNER_TEMP/install.exp" | tee "$RUNNER_TEMP/first.log"
           grep -q 'https://ci.example.ts.net/herdr/' "$RUNNER_TEMP/first.log"
           grep -q '讀不到 Tailscale' "$RUNNER_TEMP/first.log"
+          grep -q '^Herdr 安裝程式 .* · v[0-9]' "$RUNNER_TEMP/first.log"
         shell: bash -o pipefail -e {0}
       - name: Every tool runs from the shared folder and the service answers
         run: |
@@ -59,8 +60,57 @@ jobs:
       - name: A second run skips everything already there and connects the address
         run: |
           LANG=en_US.UTF-8 expect "$RUNNER_TEMP/install.exp" | tee "$RUNNER_TEMP/second.log"
+          grep -q '這台電腦目前是 v[0-9]' "$RUNNER_TEMP/second.log"
           test "$(grep -c '已經有了，跳過' "$RUNNER_TEMP/second.log")" = 5
           ! grep -q '正在安裝\|正在下載' "$RUNNER_TEMP/second.log"
           test "$(cat "$HOME/tailscale.log")" = 'serve --bg --set-path=/herdr http://127.0.0.1:48724'
           grep -q '網址還沒有回應' "$RUNNER_TEMP/second.log"
         shell: bash -o pipefail -e {0}
+      - name: The keep-awake switch really holds macOS awake
+        run: |
+          cat > "$RUNNER_TEMP/api.sh" <<'API'
+          base=http://127.0.0.1:48724/api who='Tailscale-User-Login: ci@example.test'
+          get() { curl -fsS -H "$who" "$base/$1"; }
+          post() {
+            token=$(get state | "$HOME/.local/node/bin/node" -p 'JSON.parse(require("fs").readFileSync(0)).csrfToken')
+            curl -fsS -H "$who" -H 'Origin: https://ci.example.ts.net' -H "X-Herdr-CSRF: $token" -H 'Content-Type: application/json' -d "$2" "$base/$1"
+          }
+          build() { curl -fsS -D - -o /dev/null -H "$who" "$base/address" | tr -d '\r' | sed -n 's/^x-herdr-ui-build: //Ip'; }
+          API
+          . "$RUNNER_TEMP/api.sh"
+          ! pgrep -f 'caffeinate -i -w'
+          post awake '{"on":true}'; sleep 1
+          pid=$(pgrep -f 'caffeinate -i -w'); pmset -g assertions | grep "pid $pid(caffeinate)" | grep PreventUserIdleSystemSleep
+          post awake '{"on":false}'; sleep 1
+          ! pgrep -f 'caffeinate -i -w'
+        shell: bash -e {0}
+      - name: One press installs the next version, and a broken one is undone
+        run: |
+          . "$RUNNER_TEMP/api.sh"
+          node=$HOME/.local/node/bin/node home=$HOME/.config/herdr-workbench site=$RUNNER_TEMP/site
+          mkdir "$site"; (cd "$site" && exec python3 -m http.server 8099 --bind 127.0.0.1) >/dev/null 2>&1 &
+          publish() { # version number, extra line for the server
+            name=herdr-workbench-0.8.11-dev-v$1; mkdir -p "$RUNNER_TEMP/build-$1"
+            git archive --prefix="$name/" HEAD | tar -x -C "$RUNNER_TEMP/build-$1"
+            sed -i '' -E "s/client[0-9]+/client$1/g" "$RUNNER_TEMP/build-$1/$name/web/index.html" "$RUNNER_TEMP/build-$1/$name/web/app.js" "$RUNNER_TEMP/build-$1/$name/web/sw.js"
+            if [ -n "$2" ]; then printf '%s\n' "$2" >> "$RUNNER_TEMP/build-$1/$name/web/server.mjs"; fi
+            (cd "$RUNNER_TEMP/build-$1" && zip -qr "$site/$name.zip" "$name")
+            printf '{"client":%s,"version":"0.8.11-dev","file":"%s.zip","sha256":"%s","notes":["ci"]}' "$1" "$name" "$(shasum -a 256 "$site/$name.zip" | cut -d' ' -f1)" > "$site/latest.json"
+            for file in service.json web/config.json; do "$node" -e 'const fs=require("fs"),f=process.argv[1];fs.writeFileSync(f,JSON.stringify({...JSON.parse(fs.readFileSync(f)),updateBase:"http://127.0.0.1:8099/"}))' "$home/$file"; done
+            launchctl kickstart -k "gui/$(id -u)/dev.herdr.workbench-web"
+            for n in $(seq 20); do test -n "$(build 2>/dev/null)" && return; sleep 2; done; echo "the service did not come back"; tail -20 "$home"/logs/*; return 1
+          }
+          finished() { for n in $(seq 80); do grep -q '"state":"running"' "$home/update-status.json" || { cat "$home/update-status.json"; echo; return; }; sleep 2; done; }
+          publish 9001 ''
+          post update '{"action":"start"}'; echo; sleep 3; finished
+          grep -q '"state":"done"' "$home/update-status.json"
+          test "$(build)" = "$(sed -nE 's/.*app\.js\?v=([a-z0-9-]+).*/\1/p' "$RUNNER_TEMP/build-9001/herdr-workbench-0.8.11-dev-v9001/web/index.html")"
+          good=$(build)
+          publish 9002 'throw Error("broken on purpose");'
+          post update '{"action":"start"}'; echo; sleep 3; finished
+          grep -q '已經換回原來的版本' "$home/update-status.json"
+          for n in 1 2 3 4 5 6 7 8 9 10; do test "$(build || true)" = "$good" && break; sleep 3; done
+          test "$(build)" = "$good"
+          ls "$home" | grep staged- && exit 1
+          tail -5 "$home/logs/update.log"
+        shell: bash -e {0}

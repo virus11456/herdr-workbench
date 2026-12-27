@@ -327,3 +327,5 @@ main{overflow:clip}
 dialog label.host-check{flex-direction:row;align-items:center;gap:10px;min-height:44px}dialog .host-check input{width:18px;height:18px;flex:none;accent-color:var(--unread)}
 @media(pointer:coarse){.host-actions button{min-height:44px}}
 .keeper{gap:10px}.keeper-avatar{width:38px;height:38px;background:none;border-radius:0}.keeper-avatar img{width:100%;height:100%;filter:none}
+.keeper-name{display:grid;line-height:1.35}.keeper-name small{font-size:11px;color:var(--subtle);font-variant-numeric:tabular-nums}.keeper-name small.new{color:var(--unread)}
+#awake-row label,#update-card label{margin:0}#awake-row input,#update-card input{margin:0}#awake-row{border-top:1px solid var(--line);margin-top:16px;padding-top:6px}#awake-note{margin:0}#update-card{margin-block:14px}#update-card #workbench-version{margin:0}#update-card button{flex:none}#update-notes{margin:10px 0;padding-inline-start:20px;color:var(--muted)}

@@ -1,5 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {CLI_SPECS,INSTALL_GUIDANCE,parseVersionOutput,extractJsonObject,parseClaudeAuthStatus,parseCodexLoginStatus,buildCliEntry} from './agent-status.mjs';
+import {hasLoginCommand} from './ai-tools.mjs';
 const spec=name=>CLI_SPECS.find(s=>s.name===name);
 
 test('parseVersionOutput keeps the first line and caps its length',()=>{
@@ -64,14 +65,22 @@ test('buildCliEntry treats a failed status command as unknown, not logged out',(
  assert.equal(entry.loggedIn,null);
  assert.match(entry.loginCheck.detail,/failed or timed out/);
 });
-test('buildCliEntry uses credential presence for mcode and agy',()=>{
- for(const name of ['mcode','agy']){
+test('buildCliEntry uses credential presence for mcode',()=>{
+ for(const name of ['mcode']){
   const present=buildCliEntry(spec(name),{path:'/home/unit/.local/bin/'+name,versionText:'1.0.0\n',statusText:null,presence:true});
   assert.equal(present.loggedIn,true);
   assert.equal(present.loginCheck.method,'credential-presence');
   const absent=buildCliEntry(spec(name),{path:'/home/unit/.local/bin/'+name,versionText:'1.0.0\n',statusText:null,presence:false});
   assert.equal(absent.loggedIn,false);
  }
+});
+test('agy is asked for its sign-in, and an older one without the command is never called signed out',()=>{
+ const agy=(version,probe)=>buildCliEntry(spec('agy'),{path:'/home/unit/.local/bin/agy',versionText:version,statusText:null,statusCode:null,presence:false,...probe});
+ assert.deepEqual([agy('1.6.4',{statusText:'Signed in as user@example.com',statusCode:0})].map(e=>[e.loggedIn,e.account]),[[true,'user@example.com']]);
+ assert.equal(agy('1.6.4',{statusText:"Error: not signed in; run 'agy login' to sign in",statusCode:1}).loggedIn,false);
+ assert.equal(agy('1.6.4',{statusText:'network unreachable',statusCode:1}).loggedIn,null);
+ assert.equal(agy('1.5.14').loggedIn,null);assert.equal(agy('1.5.14',{presence:true}).loggedIn,true);
+ assert.deepEqual(['1.5.14','1.5.28','1.6.0','2.0.0','0.9.99',''].map(hasLoginCommand),[false,true,true,true,false,false]);
 });
 test('buildCliEntry leaves hc login not applicable',()=>{
  const entry=buildCliEntry(spec('hc'),{path:'/home/unit/.local/bin/hc',versionText:'hc 0.1.23\n',statusText:null,presence:null});

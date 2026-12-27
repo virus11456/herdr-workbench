@@ -11,6 +11,8 @@ import {userMemory,remember,forget,setAutoMemory} from '../user-memory.mjs';
 import {hostAccounts} from '../host-accounts.mjs';
 import {localModels,cliModels} from '../ai-tools.mjs';
 import {createPushStore} from './push.mjs';
+import {hostOptions,keepAwake} from '../host-options.mjs';
+import {appUpdater} from '../app-update.mjs';
 import {artifactReferences,driveArtifactLink,readArtifact} from './artifacts.mjs';
 import {messageWithAttachments,uploadAttachment} from './attachments.mjs';
 import {checklist} from '../checklist.mjs';
@@ -253,7 +255,7 @@ export function createServer(config) {
     return Object.fromEntries(owners.flatMap(owner=>{
       const line=latest.get(owner);if(!line)return[];
       const {replyAt,...shown}=line;
-      return[[owner,{...shown,unread:replyAt>Math.max(marks.since,seen[owner]||0)}]];
+      return[[owner,{...shown,replyAt,unread:replyAt>Math.max(marks.since,seen[owner]||0)}]];
     }));
   }
   const choose=(project,chat,latest=false,agent=null)=>{
@@ -278,6 +280,8 @@ export function createServer(config) {
   };
   const publicArtifacts=task=>artifactReferences(task).map(({index,name,kind})=>({index,name,kind}));
   const push=createPushStore({home,origin:config.origin,send:config.pushSend});
+  const options=hostOptions(home),awake=config.awake||keepAwake({options,platform:config.headless?process.platform:'none'});
+  const updates=config.updates||appUpdater({home,build:release.uiBuild,options,headless:!!config.headless,...(config.updateBase?{base:config.updateBase}:{})});
   const accounts=config.accounts||hostAccounts({home,headless:!!config.headless});
   const quotaClis=config.headless?{codex:config.codexQuotaCli,minimax:config.miniMaxQuotaCli}:{};
   const refreshCodex=codexQuotaRefresher(home,quotaClis.codex);
@@ -320,6 +324,28 @@ export function createServer(config) {
     }));
   }
   const observeWorkers=createWorkerObserver(core,scope=>transcript(scope).rows.map(r=>r.row));
+  // What a phone should hear about, from every project at once. Replies come from
+  // the saved transcripts; only terminals that are still running are asked.
+  async function notificationEvents(){
+    const replies=[],waiting=[],marks=readState();
+    let live;try{const result=await core(['ls','--json']);live=new Set((Array.isArray(result)?result:result.terminals||[]).map(t=>t.address));}catch{live=null;}
+    for(const p of projects())try{
+      const base=ctx(p.folder,null),owners=[...roster(base).map(a=>a.id),legacyAgent,...publicGroups(base).map(g=>groupOwner(g.id))],homeOf=conversationHomes(p);
+      // Someone looking at the page marks a reply as read within seconds.
+      for(const [owner,line] of Object.entries(previews(p,owners,marks)))if(line.unread&&Date.now()-line.replyAt>=8000)
+        replies.push({at:line.replyAt,project:p.id,chat:homeOf(owner)?.id,...(owner===legacyAgent?{}:{agent:owner})});
+      if(live)for(const entry of p.chats){
+        const c=ctx(p.folder,null,undefined,entry.id==='legacy'?null:entry.id),control=read(path.join(c.teamDir,'control.json')),bindings=read(path.join(c.teamDir,'direct-bindings.json'),{});
+        if(live.has(control?.terminal))waiting.push({id:control.terminal,project:p.id,chat:entry.id,mine:t=>t.cwd===c.cwd&&!t.parent});
+        for(const [id,binding] of Object.entries(bindings))if(live.has(id)&&binding.chat===entry.id&&!binding.retired)
+          waiting.push({id,project:p.id,chat:entry.id,agent:binding.agentId,mine:t=>binding.legacyOwner?!!verifiedLegacyWorker(c,id,t,binding.agentId):t.cwd===c.cwd&&!t.parent&&t.labels?.['team.direct']==='true'&&t.labels?.['team.agent']===binding.agentId&&t.labels?.['team.chat']===entry.id});
+      }
+    }catch{}
+    const blocked=live&&(await Promise.all(waiting.map(async({mine,...item})=>{
+      try{const t=await core(['get',item.id]);return t.state==='live'&&t.status?.state==='blocked'&&mine(t)?{...item,id:item.project+':'+item.chat+':'+item.id}:null;}catch{return null;}
+    }))).filter(Boolean);
+    return{replies,blocked:blocked||null};
+  }
   // A link to a removed member or group opens the project instead of failing.
   const knownOwner=(c,owner)=>owner===legacyAgent||roster(c).some(a=>a.id===owner)||groupFor(c,owner)?owner:null;
   const lostTerminals=new Set();
@@ -515,6 +541,8 @@ export function createServer(config) {
         const {c,p}=selection(project,chat);watchUpdates(res,c,p);return;
       }
       if(req.method==='GET'&&route==='/api/address'){json(200,pageAddress(config.origin));return;}
+      if(req.method==='GET'&&route==='/api/awake'){json(200,awake.status());return;}
+      if(req.method==='GET'&&route==='/api/update'){json(200,await updates.status({force:url.searchParams.get('check')==='1'}));return;}
       if(req.method==='GET'&&route==='/api/accounts'){json(200,await accounts.list());return;}
       if(req.method==='GET'&&route==='/api/connections'){json(200,await accounts.connections());return;}
       if(req.method==='GET'&&route==='/api/local-models'){json(200,{servers:await localModels(config.localServers)});return;}
@@ -580,6 +608,21 @@ export function createServer(config) {
           else throw failure('不支援的帳號操作。');
           return;
         }
+        if(route==='/api/awake'){json(200,awake.set(data.on));return;}
+        if(route==='/api/update'){
+          if(data.action==='start')await updates.start();
+          else if(data.action==='auto')options.set('autoUpdate',data.auto);
+          else throw failure('不支援的更新操作。');
+          json(200,await updates.status());return;
+        }
+        if(route==='/api/notifications'){
+          if(data.action==='subscribe')json(200,push.add(data.subscription));
+          else if(data.action==='unsubscribe')json(200,push.remove(data.endpoint));
+          else if(data.action==='status')json(200,push.status(data.endpoint));
+          else if(data.action==='test')json(200,await push.test(data.endpoint));
+          else throw failure('不支援的通知操作。');
+          return;
+        }
         if(route==='/api/user-memory'){
           if(data.action==='save')remember(home,data);
           else if(data.action==='remove')forget(home,data.id);
@@ -634,13 +677,6 @@ export function createServer(config) {
           }else throw failure('分類操作無效。');
           write(categoriesFile,categories);
           json(200,{category:data.action==='remove'?'':category});return;
-        }
-        if(route==='/api/notifications'){
-          if(data.action==='subscribe'){json(200,push.add(data.subscription,p.id,chat));return;}
-          if(data.action==='unsubscribe'){json(200,push.remove(data.endpoint));return;}
-          if(data.action==='status'){json(200,push.status(data.endpoint,p.id,chat));return;}
-          if(data.action==='test'){json(200,await push.test(data.endpoint,p.id,chat));return;}
-          throw failure('不支援的通知操作。');
         }
         if(route==='/api/sidebar'){json(200,updateSidebar(c,!!p.agentWorkspace,data));return;}
         if(route==='/api/agent-manage'){
@@ -723,7 +759,12 @@ export function createServer(config) {
       throw failure('找不到頁面。',404);
     }catch(e){json(e.status||400,{error:e.status?e.message:'操作失敗，請重新整理或查看主機紀錄。'});}
   });
-  const timer=setInterval(()=>push.tick(async({project,chat})=>state(new URL('http://localhost/api/state?'+new URLSearchParams({project,chat})))).catch(()=>{}),15000);timer.unref();server.on('close',()=>clearInterval(timer));
+  const timer=setInterval(()=>push.tick(notificationEvents).catch(()=>{}),15000);timer.unref();
+  // A new version waits until nobody has written or answered for ten minutes.
+  const quiet=()=>projects().every(p=>{try{return p.chats.every(chat=>[...transcriptSummary(ctx(p.folder,null,undefined,chat.id==='legacy'?null:chat.id)).latest.values()].every(line=>Date.now()-line.at>600_000));}catch{return true;}});
+  const upkeep=setInterval(()=>updates.auto(quiet).catch(()=>{}),15*60_000);upkeep.unref();
+  server.on('listening',()=>awake.status());server.on('close',()=>{clearInterval(timer);clearInterval(upkeep);awake.stop();});
+  server.notificationEvents=notificationEvents;
   const close=server.close.bind(server);
   server.close=(...args)=>{for(const stop of [...streams])stop();return close(...args);};
   return server;

@@ -4,7 +4,7 @@ import {createServer,previewText,whenUnlocked} from './server.mjs';
 import {createOutbox} from './outbox.mjs';
 import {blobLooks,bodyPath} from './blob.mjs';
 
-async function fixture(t){
+async function fixture(t,extra={}){
  const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'herdr-conversation-'))),home=path.join(dir,'app'),folder=path.join(dir,'project'),other=path.join(dir,'other');
  for(const p of [home,path.join(home,'web'),folder,other])fs.mkdirSync(p);
  fs.writeFileSync(path.join(home,'shared.json'),JSON.stringify({'team-chat.projects':[{folder,name:'A',agentWorkspace:true,chats:[{id:'one'}]},{folder:other,name:'B',agentWorkspace:true,chats:[{id:'two'}]}]}));
@@ -12,7 +12,7 @@ async function fixture(t){
  const settings={appHome:home,headless:true,stateRoot:path.join(home,'state')},scope=(where,chat)=>context(where,null,undefined,chat,settings);
  for(const p of [folder,other])saveRoster(scope(p,null),team);
  let coreCalls=0;
- const server=createServer({...settings,allowedLogin:'owner@example.test',origin:'https://talk.test',core:async()=>{coreCalls++;return{terminals:[]};}});
+ const server=createServer({...settings,allowedLogin:'owner@example.test',origin:'https://talk.test',core:async()=>{coreCalls++;return{terminals:[]};},...extra});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  t.after(async()=>{server.closeAllConnections?.();await new Promise(resolve=>server.close(resolve));fs.rmSync(dir,{recursive:true,force:true});});
  const base='http://127.0.0.1:'+server.address().port+'/api/',headers={'Tailscale-User-Login':'owner@example.test'};
@@ -20,7 +20,7 @@ async function fixture(t){
  const state=async query=>(await get('state?timeline=1&'+query)).body,first=await state('chat=one'),ids=first.projects.map(p=>p.id);
  const post=async(route,data,token=first.csrfToken,extra={})=>{const r=await fetch(base+route,{method:'POST',headers:{...headers,Origin:'https://talk.test','Content-Type':'application/json','X-Herdr-CSRF':token,...extra},body:JSON.stringify(data)});return{status:r.status,body:await r.json()};};
  const write=(where,chat,rows)=>{const c=scope(where,chat);fs.mkdirSync(c.teamDir,{recursive:true});fs.appendFileSync(path.join(c.teamDir,'messages.jsonl'),rows.map(r=>JSON.stringify(r)).join('\n')+'\n');};
- return{folder,other,get,post,state,write,A:ids[0],B:ids[1],calls:()=>coreCalls};
+ return{home,scope,server,folder,other,get,post,state,write,A:ids[0],B:ids[1],calls:()=>coreCalls};
 }
 const reply=(target,text,ms=0)=>({kind:'reply',direct:true,target,agentId:target,role:target,text,time:new Date(Date.now()+ms).toISOString()});
 
@@ -45,6 +45,26 @@ test('every project shows its last line; only replies after the last visit are u
  f.write(f.other,'two',[reply('amy','還有一件事',50)]);assert.equal((await f.state('chat=one')).projects.find(p=>p.id===f.B).previews.amy.unread,true);
  f.write(f.other,'two',[{kind:'user',direct:true,target:'bob',role:'你',text:'開始吧',messageId:randomUUID(),time:new Date(Date.now()+99).toISOString()}]);
  assert.equal((await f.state('chat=one')).projects.find(p=>p.id===f.B).previews.bob.unread,false);
+});
+
+test('the phone hears about unread replies and waiting members of every project, not about what was seen or is someone else\'s',async t=>{
+ const terminals={},f=await fixture(t,{core:async([action,id])=>action==='ls'?{terminals:Object.keys(terminals).map(address=>({address}))}:terminals[id]});
+ fs.writeFileSync(path.join(f.home,'web/read-state.json'),JSON.stringify({since:Date.now()-60_000,seen:{[f.A]:{bob:Date.now()}}}));
+ f.write(f.folder,'one',[reply('bob','看過了',-20_000)]);f.write(f.other,'two',[reply('amy','機密內容',-20_000),reply('bob','剛剛才回',-1000)]);
+ const c=f.scope(f.other,'two'),direct=(agent,chat,cwd=c.cwd)=>({state:'live',cwd,status:{app:'codex',state:'blocked'},labels:{'team.direct':'true','team.agent':agent,'team.chat':chat}});
+ fs.writeFileSync(path.join(c.teamDir,'direct-bindings.json'),JSON.stringify({t1:{chat:'two',agentId:'amy'},t2:{chat:'two',agentId:'bob'},t3:{chat:'two',agentId:'bob'},t4:{chat:'two',agentId:'bob'}}));
+ Object.assign(terminals,{t1:direct('amy','two'),t2:direct('bob','two','/elsewhere'),t3:{...direct('bob','two'),status:{app:'codex',state:'working'}}});
+ const events=await f.server.notificationEvents();
+ assert.deepEqual(events.replies.map(({at,...item})=>item),[{project:f.B,chat:'two',agent:'amy'}]);assert(!JSON.stringify(events).includes('機密'));
+ assert.deepEqual(events.blocked,[{id:f.B+':two:t1',project:f.B,chat:'two',agent:'amy'}]);
+});
+test('host switches need the owner, the origin and the token, and answer plainly away from a Mac',async t=>{
+ const f=await fixture(t,{awake:{status:()=>({supported:true,on:false}),set:on=>({supported:true,on}),stop(){}},updates:{status:async()=>({supported:true}),start:async()=>{throw Object.assign(Error('已經是最新版。'),{status:409});},auto:async()=>false}});
+ assert.equal((await f.get('awake')).body.on,false);
+ for(const route of ['awake','update']){assert.equal((await f.post(route,{on:true,action:'auto',auto:true},'wrong')).status,403);assert.equal((await f.post(route,{on:true,action:'auto',auto:true},undefined,{Origin:'https://evil.test'})).status,403);}
+ assert.equal((await f.post('awake',{on:true})).body.on,true);
+ assert.equal((await f.post('update',{action:'auto',auto:true})).status,200);assert.equal(JSON.parse(fs.readFileSync(path.join(f.home,'host-options.json'))).autoUpdate,true);
+ assert.equal((await f.post('update',{action:'auto',auto:'yes'})).status,400);assert.equal((await f.post('update',{action:'start'})).status,409);assert.equal((await f.post('update',{action:'run'})).status,400);
 });
 
 test('a group is created, talked to and removed without touching private conversations',async t=>{
