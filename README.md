@@ -4,7 +4,12 @@
 
 牧羊人的 AI 工作台。每個專案從一隻「領頭羊」開始，牠可以拆解目標、派工、收回報和驗收。你也能直接和 Claude、Codex、MiniMax 或 Google 個人版 Antigravity 代理聊天，交付任務或附檔。領頭羊可改名和設定模型，你也能任命其他代理協調。
 
-目前版本 **0.8.11-dev · v65**（介面版本 `20261227-client65`）。下載 [macOS 安裝檔（dmg）](downloads/herdr-workbench-0.8.11-dev-v65.dmg)，點兩下打開，再點兩下「安裝 Herdr」。Mac 若說無法驗證開發者，到「系統設定 → 隱私權與安全性」按「強制打開」；這個安裝檔沒有 Apple 開發者簽章。也可以下載 [zip](downloads/herdr-workbench-0.8.11-dev-v65.zip)（[SHA-256](downloads/herdr-workbench-0.8.11-dev-v65.zip.sha256)），解壓後開啟 `Install.command`。安裝包使用官方 CLI 依賴，驗證範圍見 [VALIDATION.md](VALIDATION.md)。
+目前版本 **0.8.11-dev · v66**（介面版本 `20261227-client66`）。下載 [macOS 安裝檔（dmg）](downloads/herdr-workbench-0.8.11-dev-v66.dmg)，點兩下打開，再點兩下「安裝 Herdr」。Mac 若說無法驗證開發者，到「系統設定 → 隱私權與安全性」按「強制打開」；這個安裝檔沒有 Apple 開發者簽章。也可以下載 [zip](downloads/herdr-workbench-0.8.11-dev-v66.zip)（[SHA-256](downloads/herdr-workbench-0.8.11-dev-v66.zip.sha256)），解壓後開啟 `Install.command`。安裝包使用官方 CLI 依賴，驗證範圍見 [VALIDATION.md](VALIDATION.md)。
+
+v66 新增：
+
+- **網址自動接通**：安裝最後問一聲，同意後自動設定 Tailscale，並直接顯示你的網址、打開 Herdr。只有登入同一個 Tailscale 帳號的本人能開，不會公開到網路上；這個網址若已開 Funnel 或 `/herdr` 已給別的服務使用，就不更動。
+- **設定最上面的網址卡片**：有網址、複製按鈕和 QR code，手機一掃就能打開。
 
 v65 新增：
 
@@ -124,7 +129,7 @@ node setup.mjs --origin https://your-host.your-tailnet.ts.net --login owner@exam
 
 ### Tailscale 私人入口
 
-依 Tailscale 官方說明開啟 Serve 後執行：
+macOS 安裝程式會在最後詢問並自動完成這一步。要自己設定時，依 Tailscale 官方說明開啟 Serve 後執行：
 
 ```sh
 tailscale serve --bg --set-path=/herdr http://127.0.0.1:48724

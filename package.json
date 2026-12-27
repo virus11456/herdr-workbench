@@ -13,6 +13,7 @@
     "setup:preview": "node setup.mjs --dry-run"
   },
   "dependencies": {
+    "qrcode-generator": "^2.0.4",
     "web-push": "^4.0.0"
   }
 }

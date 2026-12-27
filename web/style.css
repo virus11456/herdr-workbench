@@ -318,6 +318,8 @@ dialog .group-member input{width:18px;height:18px;flex:none;accent-color:var(--u
 /* Hidden labels must not stretch the page behind the conversation. */
 #feed{position:relative}
 main{overflow:clip}
+#address-card{border:1px solid var(--line);border-radius:18px;padding:18px;margin-block:14px}#address-card h3{font-size:16px;margin:0 0 12px}#address-url{font-size:clamp(14px,3.6vw,18px);font-weight:600;color:inherit;margin:0 0 14px;word-break:break-all;user-select:all}
+.address-row{display:flex;flex-wrap:wrap;gap:18px;align-items:flex-start}#address-qr{line-height:0}#address-qr:empty{display:none}#address-qr svg{width:160px;height:160px;border-radius:14px;background:#fff}#address-qr path{fill:#111}.address-steps{flex:1;min-width:220px}.address-steps ol{margin:12px 0 0;padding-inline-start:20px;font-size:13px;line-height:1.7;color:var(--muted)}
 .host-section{border-block-start:1px solid var(--line);margin-block-start:14px;padding-block-start:8px}.host-section>summary{min-height:44px;align-content:center;cursor:pointer}
 .host-section ol{padding-inline-start:20px;line-height:1.6}.host-section li+li{margin-top:8px}.host-section h3{font-size:12px;color:var(--muted);margin:16px 0 2px}.host-section p:empty{display:none}.host-section>button{margin-top:12px}
 .host-row{display:flex;align-items:center;gap:12px;min-height:52px;padding:8px 0;border-block-end:1px solid var(--line)}.host-copy{flex:1;min-width:0;display:grid;gap:3px;overflow-wrap:anywhere}.host-copy strong{font-weight:500}

@@ -9,7 +9,7 @@ import {createOutbox} from './outbox.mjs';
 import {mountHostSettings,modelName,sameModel} from './host-settings.mjs';
 'use strict';
 const $=id=>document.getElementById(id);
-const UI_BUILD='20261227-client65';
+const UI_BUILD='20261227-client66';
 const legacyAgent='__coordinator__';
 const providers={claude:'Claude',codex:'Codex',minimax:'MiniMax',antigravity:'Google / Antigravity',local:'本地模型'};
 const providerName=value=>providers[value]||value||'代理';
@@ -819,7 +819,7 @@ function messageEntries(messages,timeline){
 }
 function render(){
  if($('team-dialog').open&&$('conversation-usage-section').open)renderUsage();
- $('workbench-version').textContent=state.appVersion?`版本 ${state.appVersion} · v65`:'版本待確認';
+ $('workbench-version').textContent=state.appVersion?`版本 ${state.appVersion} · v66`:'版本待確認';
  renderNav();renderHead();renderStatus();const agent=currentAgent();renderSkillRequests(agent);
  renderAttention();renderTasks();
  const owner=selectedAgent||legacyAgent,timeline=state.timeline?.agent===owner?state.timeline:null;

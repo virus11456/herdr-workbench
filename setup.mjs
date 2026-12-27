@@ -96,9 +96,40 @@ export function parseTailscale(text){
 }
 function tailscaleIdentity(){
  for(const file of [toolPath('tailscale'),'/Applications/Tailscale.app/Contents/MacOS/Tailscale']){
-  if(file)try{const found=parseTailscale(execFileSync(file,['status','--json'],{encoding:'utf8',timeout:10000,stdio:['ignore','pipe','ignore']}));if(found)return found;}catch{}
+  if(file)try{const found=parseTailscale(execFileSync(file,['status','--json'],{encoding:'utf8',timeout:10000,stdio:['ignore','pipe','ignore']}));if(found)return{...found,cli:file};}catch{}
  }
  return null;
+}
+// What this Mac's private address already does with /herdr. Funnel makes the
+// whole address public, so nothing is added while it is on.
+export function serveState(text,origin,port){
+ const data=JSON.parse(text||'{}')||{},host=new URL(origin).hostname+':443',configs=[data,...Object.values(data.Foreground||{})];
+ if(configs.some(config=>config?.AllowFunnel?.[host]))return'public';
+ const handlers=configs.map(config=>config?.Web?.[host]?.Handlers||{}),found=handlers.map(items=>items['/herdr']||items['/herdr/']).find(Boolean);
+ return!found?'free':String(found.Proxy||'').replace(/\/$/,'')==='http://127.0.0.1:'+port?'connected':'taken';
+}
+async function answers(url){
+ for(let n=0;n<12;n++){
+  try{const response=await fetch(url+'health',{signal:AbortSignal.timeout(10000)});if((await response.json()).ok===true)return true;}catch{}
+  await delay(2000);
+ }
+ return false;
+}
+// Points https://<this Mac>/herdr at the local service, for the owner's own
+// devices only. Returns null when the address works, else what is in the way.
+export async function connectAddress({tailscale,origin,port,ask,reachable=answers}){
+ if(!tailscale)return'讀不到 Tailscale。請打開 Tailscale 並登入，再執行一次安裝。';
+ if(tailscale.origin!==origin)return'這台 Mac 現在的 Tailscale 網址是 '+tailscale.origin+'，和之前安裝時的不同。';
+ let state;try{state=serveState(execFileSync(tailscale.cli,['serve','status','--json'],{encoding:'utf8',timeout:10000,stdio:['ignore','pipe','ignore']}),origin,port);}catch{return'讀不到 Tailscale 的網址設定。請更新 Tailscale，再執行一次安裝。';}
+ if(state==='public')return'這台 Mac 的 Tailscale 開了 Funnel，網址會公開到網路上，所以沒有接通。請先關閉 Funnel，再執行一次安裝。';
+ if(state==='taken')return'這個網址的 /herdr 已經給別的服務使用，所以沒有更動。';
+ if(state==='free'){
+  if(!await ask('要接通網址，讓你自己的手機和其他電腦也能打開 Herdr 嗎？不會公開到網路上。'))return'你選擇先不接通。想接通時，再執行一次安裝。';
+  console.log('正在接通。如果下面出現一個網址，請打開它按同意，再回來這裡等一下。');
+  if(spawnSync(tailscale.cli,['serve','--bg','--set-path=/herdr','http://127.0.0.1:'+port],{stdio:'inherit',timeout:300000}).status!==0)return'Tailscale 沒有完成設定。請看上面的說明，處理好後再執行一次安裝。';
+ }
+ console.log('正在確認網址能不能打開，第一次可能要一分鐘…');
+ return await reachable(origin+'/herdr/')?null:'已經設定好，但網址還沒有回應。請等幾分鐘再打開看看。';
 }
 // Each vendor's own sign-in runs here in the owner's terminal; nothing is typed for them.
 async function signIn(){
@@ -156,7 +187,10 @@ async function main(){
   if(error)throw Error('無法載入背景服務 '+a.label+'；請檢查使用者 LaunchAgent 與本機 logs，不需要 root。');
  }
  if(interactive)await signIn();
- console.log('背景服務已安裝。請依 README 將 Tailscale Serve /herdr 指向 http://127.0.0.1:'+plan.config.port+'。這不會啟用 Funnel。');
  if(!plan.config.driveRoot)console.log('Google Drive 尚未連線：完成官方桌面版登入，再以 --drive-root 指定串流資料夾。');
+ if(!interactive||flags.has('--no-start')){console.log('背景服務已安裝。請依 README 將 Tailscale Serve /herdr 指向 http://127.0.0.1:'+plan.config.port+'。這不會啟用 Funnel。');return;}
+ const address=plan.config.origin+'/herdr/',problem=await connectAddress({tailscale:tailscaleIdentity(),origin:plan.config.origin,port:plan.config.port,ask:yes}),line='='.repeat(60);
+ console.log('\n'+line+'\n'+(problem?'Herdr 裝好了，但網址還沒接通：\n\n':'Herdr 裝好了，你的網址是：\n\n')+'   '+address+'\n\n'+(problem||'手機或其他電腦：先安裝 Tailscale 並登入同一個帳號，再打開這個網址。\n之後也能在 Herdr 的「設定」最上面找到，還有 QR code 可以掃。')+'\n'+line);
+ if(!problem)try{execFileSync('open',[address],{stdio:'ignore'});}catch{}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(error=>{console.error(error.message);process.exitCode=1;});

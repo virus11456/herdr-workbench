@@ -3,7 +3,7 @@ import {AI_TOOLS,installTool,installMissing,loginScript,localModels,miniMaxLaunc
 import {hostAccounts,parseConnections} from './host-accounts.mjs';
 import {userMemory,remember,forget,setAutoMemory,userMemoryPrompt} from './user-memory.mjs';
 import {context,saveRoster,validateRoster,drainProject,captureReply} from './team-runtime.mjs';import {enqueueDirect,directReply} from './direct.mjs';
-import {parseTailscale} from './setup.mjs';import {createServer} from './web/server.mjs';import {localChoices,modelName,sameModel} from './web/host-settings.mjs';
+import {parseTailscale,serveState,connectAddress} from './setup.mjs';import {createServer,pageAddress} from './web/server.mjs';import {localChoices,modelName,sameModel} from './web/host-settings.mjs';
 const temp=t=>{const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'workbench-host-')));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));return dir;};
 const program=(file,body)=>{fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,'#!/bin/sh\n'+body+'\n',{mode:0o755});return file;};
 
@@ -56,6 +56,37 @@ test('the Tailscale address and account are read from its own status',()=>{
  assert.equal(parseTailscale('{"Self":{}}'),null);
 });
 
+const origin='https://mac.unit.ts.net',web=(handlers,extra)=>JSON.stringify({Web:{'mac.unit.ts.net:443':{Handlers:handlers}},...extra});
+test('the private address is only used when it is free and not public',()=>{
+ const state=text=>serveState(text,origin,48724);
+ for(const text of ['','{}','null',web({'/':{Proxy:'http://127.0.0.1:3000'}})])assert.equal(state(text),'free');
+ assert.equal(state(web({'/herdr':{Proxy:'http://127.0.0.1:48724'}})),'connected');assert.equal(state(web({'/herdr/':{Proxy:'http://127.0.0.1:48724/'}})),'connected');
+ assert.equal(state(web({'/herdr':{Proxy:'http://127.0.0.1:9'}})),'taken');assert.equal(state(web({'/herdr':{Text:'x'}})),'taken');
+ const funnel={AllowFunnel:{'mac.unit.ts.net:443':true}};
+ assert.equal(state(web({'/herdr':{Proxy:'http://127.0.0.1:48724'}},funnel)),'public');assert.equal(state(JSON.stringify({Foreground:{a:funnel}})),'public');
+});
+test('the installer connects the address only after a yes, and never changes another setting',async t=>{
+ const dir=temp(t),cli=path.join(dir,'tailscale'),log=path.join(dir,'log');
+ const run=async({status='{}',exit=0,yes=true,works=true,at=origin}={})=>{
+  fs.writeFileSync(path.join(dir,'status'),status);fs.rmSync(log,{force:true});let asked=0;
+  program(cli,'case "$*" in "serve status --json") cat "'+dir+'/status";; *) echo "$*" >> "'+log+'"; exit '+exit+';; esac');
+  const problem=await connectAddress({tailscale:{origin:at,cli},origin,port:48724,ask:async()=>{asked++;return yes;},reachable:async url=>{assert.equal(url,origin+'/herdr/');return works;}});
+  return{problem,asked,ran:fs.existsSync(log)?fs.readFileSync(log,'utf8').trim():''};
+ };
+ assert.deepEqual(await run(),{problem:null,asked:1,ran:'serve --bg --set-path=/herdr http://127.0.0.1:48724'});
+ assert.deepEqual(await run({status:web({'/herdr':{Proxy:'http://127.0.0.1:48724'}})}),{problem:null,asked:0,ran:''});
+ const no=await run({yes:false});assert.match(no.problem,/先不接通/);assert.equal(no.ran,'');
+ for(const [options,text]of [[{status:web({'/herdr':{Proxy:'http://127.0.0.1:9'}})},/別的服務/],[{status:web({},{AllowFunnel:{'mac.unit.ts.net:443':true}})},/Funnel/],[{at:'https://renamed.unit.ts.net'},/renamed/],[{status:'not json'},/讀不到/]]){
+  const result=await run(options);assert.match(result.problem,text);assert.equal(result.ran,'');assert.equal(result.asked,0);
+ }
+ assert.match((await run({exit:1})).problem,/沒有完成/);assert.match((await run({works:false})).problem,/還沒有回應/);
+ assert.match(await connectAddress({tailscale:null,origin,port:48724}),/登入/);
+});
+test('the settings page gets the address and a QR code of the same text',()=>{
+ const {url,size,path:squares}=pageAddress(origin);assert.equal(url,'https://mac.unit.ts.net/herdr/');assert((size-17)%4===0);
+ assert(squares.startsWith('M0 0h1v1h-1z'));assert.match(squares,/^(M\d+ \d+h1v1h-1z)+$/);
+});
+
 // --- Accounts and services ---------------------------------------------------
 test('sign-in opens only the fixed vendor command, with the path quoted',async t=>{
  const home=temp(t);program(path.join(home,".local/bin/codex"),'');
@@ -92,7 +123,7 @@ test('account, service and memory routes need the owner, the page origin and its
  const server=createServer({appHome:app,allowedLogin:'owner@example.test',origin:'https://unit.test',accounts,localServers:{ollama:'http://127.0.0.1:9',lmstudio:'http://127.0.0.1:9'},cliModels:async()=>({state:'ready',models:[]}),core:()=>{throw Error('none');}});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
  const base='http://127.0.0.1:'+server.address().port+'/api/',who={'Tailscale-User-Login':'owner@example.test'};
- for(const route of ['accounts','connections','local-models','user-memory','models?provider=codex']){assert.equal((await fetch(base+route)).status,403,route);assert.equal((await fetch(base+route,{headers:who})).status,200,route);}
+ for(const route of ['address','accounts','connections','local-models','user-memory','models?provider=codex']){assert.equal((await fetch(base+route)).status,403,route);assert.equal((await fetch(base+route,{headers:who})).status,200,route);}
  const {csrfToken}=await(await fetch(base+'state',{headers:who})).json();
  const post=(route,body,extra)=>fetch(base+route,{method:'POST',headers:{...who,Origin:'https://unit.test','Content-Type':'application/json','X-Herdr-CSRF':csrfToken,...extra},body:JSON.stringify(body)});
  assert.equal((await post('accounts',{action:'install',name:'codex'},{'X-Herdr-CSRF':'wrong'})).status,403);
