@@ -7,6 +7,7 @@
 - [x] 五個官方安裝程式在 Linux 隔離資料夾實際安裝；第二次執行全部跳過。
 - [x] 設定頁的安裝、登入、連線、記憶與本地模型選單，以假資料在 Chromium 操作通過。
 - [x] 真實 Codex CLI 以模擬的 Ollama 伺服器完成一輪對話與回報。
+- [x] 全新的雲端 Mac 實際安裝成功；第二次執行全部跳過。
 - [ ] 使用者的 Mac 實際安裝，並從「AI 帳號」完成各家登入。
 - [x] 真實 Claude CLI 切換 Sonnet、Haiku、Fable、Opus 的確認文字，與真實 Codex CLI 的模型清單。
 - [ ] 登入後的 MiniMax、Google 模型清單，以及換模型後的真實對話。
