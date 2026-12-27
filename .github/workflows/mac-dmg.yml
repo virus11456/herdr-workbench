@@ -1,0 +1,37 @@
+name: Mac disk image
+# Wraps the released zip in a disk image, then opens the app from it the way a
+# double-click does. The installer waits at its first question; nothing is installed.
+on:
+  pull_request:
+    paths: [mac/**, Install.command, README.md, .github/workflows/mac-dmg.yml]
+permissions:
+  contents: read
+jobs:
+  dmg:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Build from the zip that README offers
+        run: |
+          zip=$(grep -oE 'downloads/herdr-workbench-[^)]+\.zip' README.md | head -1)
+          (cd downloads && shasum -a 256 -c "$(basename "$zip").sha256")
+          mac/build-dmg.sh "$zip" "$RUNNER_TEMP/dmg"
+      - name: Open the app from the mounted image
+        run: |
+          hdiutil attach -nobrowse "$RUNNER_TEMP"/dmg/*.dmg
+          ls -l /Volumes/Herdr
+          codesign --verify --strict "/Volumes/Herdr/安裝 Herdr.app"
+          open "/Volumes/Herdr/安裝 Herdr.app"
+          for n in 1 2 3 4 5 6 7 8 9 10; do pgrep -f 'setup.mjs --confirm' && break; sleep 2; done
+          sleep 3
+          screencapture -x "$RUNNER_TEMP/dmg/screen.png" || true
+          pgrep -fl 'setup.mjs --confirm'
+          hdiutil detach /Volumes/Herdr
+          pgrep -f 'setup.mjs --confirm'
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: dmg
+          path: ${{ runner.temp }}/dmg
+          retention-days: 7
