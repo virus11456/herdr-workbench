@@ -2,6 +2,6 @@
   "client": 67,
   "version": "0.8.11-dev",
   "file": "herdr-workbench-0.8.11-dev-v67.zip",
-  "sha256": "6da02d5936b9823186a9da61ca8f55af089bbad9c43bc76d11949336ac7d7f4a",
+  "sha256": "98fa914c1e356faddcd8ed2afdb1a7304f93ed51be7c344a5672b91c5d538756",
   "notes": ["可以在設定裡一鍵更新，或打開自動更新", "可以讓 Mac 保持喚醒", "成員回覆時通知，每台裝置開一次就好"]
 }
