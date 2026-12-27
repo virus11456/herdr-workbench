@@ -1,5 +1,6 @@
 import {fileURLToPath} from 'node:url';
-import fs from 'node:fs';import path from 'node:path';import {setTimeout as delay} from 'node:timers/promises';
+import fs from 'node:fs';import path from 'node:path';
+import {waitForWake,wakeVersion} from './queue-wake.mjs';
 import {context,drainProject} from './team-runtime.mjs';
 import {archiveProject} from './project-archive.mjs';
 const read=(file,fallback)=>{try{return JSON.parse(fs.readFileSync(file,'utf8'));}catch(e){if(e.code==='ENOENT')return fallback;throw e;}};
@@ -53,15 +54,25 @@ export function createStatusWriter(file,{now=()=>Date.now(),pid=process.pid}={})
   stop(){write({pid,time:now(),stopped:true});}
  };
 }
-export async function serveQueue(config,{tickFn=tick,sleep=delay,now=()=>Date.now()}={}){
- const writer=createStatusWriter(path.join(config.appHome,'service-status.json'),{now});let stopped=false,delayMs=QUEUE_BASE_MS;
- process.once('SIGTERM',()=>{stopped=true;});process.once('SIGINT',()=>{stopped=true;});
- while(!stopped){
+// A just-finished CLI turn needs a moment before its terminal reports idle, so
+// a ring of the bell is followed by a few quick looks before normal pacing.
+export const QUEUE_QUICK_MS=400,QUEUE_QUICK_LOOKS=5;
+export async function serveQueue(config,{tickFn=tick,wait=waitForWake,now=()=>Date.now(),signal}={}){
+ const writer=createStatusWriter(path.join(config.appHome,'service-status.json'),{now});let delayMs=QUEUE_BASE_MS,quick=0;
+ const controller=new AbortController(),stop=()=>controller.abort();
+ process.once('SIGTERM',stop);process.once('SIGINT',stop);signal?.addEventListener('abort',stop,{once:true});
+ while(!controller.signal.aborted){
+  // Read the bell first: a message that arrives during this pass must not wait.
+  const since=wakeVersion(config.appHome);
   let results;try{results=tickFn(config);}catch(e){results=[{ok:false,error:String(e.message).slice(0,500)}];}
   writer.update(results);
-  await sleep(delayMs);
-  delayMs=nextQueueDelay(delayMs,tickIdle(results));
+  const idle=tickIdle(results);
+  delayMs=nextQueueDelay(delayMs,idle);
+  if(idle)quick=0;
+  const pause=quick>0?QUEUE_QUICK_MS:delayMs;quick=Math.max(0,quick-1);
+  if(await wait(config.appHome,pause,{since,signal:controller.signal}))quick=QUEUE_QUICK_LOOKS;
  }
+ process.off('SIGTERM',stop);process.off('SIGINT',stop);
  writer.stop();
 }
 if(process.argv[1]&&fileURLToPath(import.meta.url)===process.argv[1]){

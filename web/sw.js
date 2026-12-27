@@ -1,7 +1,7 @@
-const CACHE='herdr-shell-v63';
-const BUILD='20261124-client63';
+const CACHE='herdr-shell-v64';
+const BUILD='20261227-client64';
 const base=new URL('./',self.location.href);
-const shell=['./','./client.mjs','./style.css','./app.js','./format.mjs','./viewport.mjs','./activity.mjs','./message-list.mjs','./tasks.mjs','./style.css?v=20261124-client63','./app.js?v=20261124-client63','./sheep.svg','./shepherd.svg','./app-icon.svg','./icon-192.png','./icon-512.png','./apple-touch-icon.png','./manifest.webmanifest'];
+const shell=['./','./client.mjs','./style.css','./app.js','./format.mjs','./viewport.mjs','./activity.mjs','./message-list.mjs','./tasks.mjs','./blob.mjs','./outbox.mjs','./style.css?v=20261227-client64','./app.js?v=20261227-client64','./shepherd.svg','./app-icon.svg','./icon-192.png','./icon-512.png','./apple-touch-icon.png','./manifest.webmanifest'];
 const allowed=new Set(shell.map(p=>new URL(p,base).href));
 self.addEventListener('install',event=>event.waitUntil((async()=>{
  const cache=await caches.open(CACHE);await cache.addAll(shell.map(p=>new Request(new URL(p,base),{cache:'reload'})));await self.skipWaiting();
