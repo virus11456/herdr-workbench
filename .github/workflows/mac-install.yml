@@ -1,0 +1,48 @@
+name: Fresh Mac install
+# Runs the real installer on a clean Mac: it downloads Node.js and every AI CLI
+# from the vendors, signs in to nothing and starts no agent.
+on:
+  pull_request:
+    paths: [Install.command, setup.mjs, ai-tools.mjs, host-accounts.mjs, agent-status.mjs, .github/workflows/mac-install.yml]
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Hide the runner's own Node.js
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          printf '#!/bin/sh\necho false\n' > "$HOME/.local/bin/node"
+          chmod +x "$HOME/.local/bin/node"
+          cat > "$RUNNER_TEMP/install.exp" <<'EXP'
+          set timeout 900
+          spawn env PATH=/usr/bin:/bin:/usr/sbin:/sbin ./Install.command --origin https://ci.example.ts.net --login ci@example.test
+          expect {
+            -re {下載官方版本嗎} { send "y\r"; exp_continue }
+            -re {要現在安裝這} { send "y\r"; exp_continue }
+            -re {備份並安裝} { send "y\r"; exp_continue }
+            -re {現在登入[^\r\n]*嗎} { send "n\r"; exp_continue }
+            timeout { exit 90 }
+            eof
+          }
+          exit [lindex [wait] 3]
+          EXP
+      - name: Install on a computer that has nothing
+        run: LANG=en_US.UTF-8 expect "$RUNNER_TEMP/install.exp" | tee "$RUNNER_TEMP/first.log"
+        shell: bash -o pipefail -e {0}
+      - name: Every tool runs from the shared folder and the service answers
+        run: |
+          for tool in hc claude codex mcode agy; do echo "$tool: $("$HOME/.local/bin/$tool" --version 2>&1 | tail -1)"; test -x "$HOME/.local/bin/$tool"; done
+          "$HOME/.local/bin/mcode" --version
+          for n in 1 2 3 4 5 6 7 8 9 10; do curl -fs -H 'Tailscale-User-Login: ci@example.test' http://127.0.0.1:48724/api/accounts > accounts.json && break; sleep 2; done
+          cat accounts.json
+          "$HOME/.local/node/bin/node" -e 'const {accounts}=JSON.parse(require("fs").readFileSync("accounts.json"));if(accounts.length!==4||accounts.some(a=>["missing","installing"].includes(a.state)))process.exit(1)'
+      - name: A second run skips everything already there
+        run: |
+          LANG=en_US.UTF-8 expect "$RUNNER_TEMP/install.exp" | tee "$RUNNER_TEMP/second.log"
+          test "$(grep -c '已經有了，跳過' "$RUNNER_TEMP/second.log")" = 5
+          ! grep -q '正在安裝\|正在下載' "$RUNNER_TEMP/second.log"
+        shell: bash -o pipefail -e {0}

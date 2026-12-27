@@ -3,16 +3,17 @@ import {context,saveRoster,drainProject,roster} from './team-runtime.mjs';import
 import {saveGroup,postToGroup,stopGroup,removeGroup,publicGroups,mentionedMembers,MAX_THREAD_MESSAGES,MAX_GROUP_TURNS} from './teamwork.mjs';
 const NAMES={a:'阿明',b:'小美',c:'老王'};
 // A fake Core with one idle terminal per member. Nothing here starts a real CLI.
-function team(t){
+const APPS={claude:'claude-code',codex:'codex',minimax:'mcode',antigravity:'antigravity'};
+function team(t,providers={}){
  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'workbench-team-')));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const c=context(root,null,null,'unit-chat',{headless:true,stateRoot:path.join(root,'private')});
- saveRoster(c,Object.entries(NAMES).map(([id,name])=>({id,name,provider:'claude',level:'worker',brief:name+'的職責'})));
+ saveRoster(c,Object.entries(NAMES).map(([id,name])=>({id,name,provider:providers[id]||'claude',level:'worker',brief:name+'的職責'})));
  fs.mkdirSync(c.teamDir,{recursive:true});
- const bindings=Object.fromEntries(Object.keys(NAMES).map(id=>['tunit'+id,{agentId:id,provider:'claude',chat:c.chat}]));
+ const bindings=Object.fromEntries(Object.keys(NAMES).map(id=>['tunit'+id,{agentId:id,provider:providers[id]||'claude',chat:c.chat}]));
  fs.writeFileSync(path.join(c.teamDir,'direct-bindings.json'),JSON.stringify(bindings));
  const sent=[],state={};
  c.run=(_cmd,args)=>{
-  if(args[0]==='get')return{address:args[1],cwd:c.cwd,parent:null,state:'live',turn:1,status:{app:'claude-code',state:state[args[1]]||'idle'},labels:{'team.direct':'true','team.agent':bindings[args[1]].agentId,'team.chat':c.chat}};
+  if(args[0]==='get')return{address:args[1],cwd:c.cwd,parent:null,state:'live',turn:1,status:{app:APPS[bindings[args[1]].provider],state:state[args[1]]||'idle'},labels:{'team.direct':'true','team.agent':bindings[args[1]].agentId,'team.chat':c.chat}};
   if(args[0]==='send'){sent.push({to:args[1].replace('tunit',''),text:args[2]});return{ok:true};}
   if(args[0]==='interrupt'){state[args[1]]='idle';return{outcome:'stopped'};}
   if(args[0]==='ls')return{terminals:[]};
@@ -45,6 +46,19 @@ test('a member asks two colleagues at once and is woken once with both answers',
  assert.deepEqual(visible.filter(r=>r.target==='a').map(r=>[r.from,r.to]),[['a','b'],['a','c'],['b','a'],['c','a']]);
  assert.deepEqual(visible.filter(r=>r.target==='b').map(r=>[r.from,r.to]),[['a','b']]);
  assert(!rows().some(r=>r.text.includes('herdr-action')));assert.deepEqual(json('peer-talk.json').batches,{});
+});
+test('MiniMax, Codex and Google members message colleagues and talk in groups like Claude',t=>{
+ for(const provider of ['minimax','codex','antigravity']){
+  const {c,settle,reply,ask,rows}=team(t,{b:provider}),mark=text=>text.match(/<herdr-reply-id>[a-f0-9-]{36}<\/herdr-reply-id>/)?.[0]||'';
+  ask('a','開始');settle();reply('a','問小美。'+say('b','你那邊好了嗎？'));
+  const [asked]=settle();assert.equal(asked.to,'b');assert.equal(!!mark(asked.text),provider==='minimax');
+  reply('b','我確認一下。'+say('c','測試過了嗎？')+'\n'+mark(asked.text));assert.deepEqual(settle().map(x=>x.to),['c'],provider);
+  reply('c','過了。');const [answer]=settle();assert.equal(answer.to,'b');
+  reply('b','都好了。\n'+mark(answer.text));const [back]=settle();assert.equal(back.to,'a');assert.match(back.text,/【小美】\n都好了。/);reply('a','完成。');settle();
+  const {id}=saveGroup(c,{name:'討論',members:['a','b']});postToGroup(c,{id,text:'@小美 你怎麼看？',messageId:randomUUID()});
+  const [turn]=settle();assert.equal(turn.to,'b');reply('b','我贊成。\n'+mark(turn.text));
+  assert.equal(rows().find(r=>r.group===id&&r.agentId==='b'&&r.kind==='reply').text,'我贊成。');assert(!rows().some(r=>r.text.includes('herdr-reply-id')),provider);
+ }
 });
 test('a side question is answered before the original one, without a deadlock',t=>{
  const {settle,reply,ask}=team(t);

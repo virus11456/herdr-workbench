@@ -2,15 +2,17 @@
 import {networkSettings,miniMaxNetworkPermissions} from './agent-policy.mjs';
 // Workbench deployment is independent from the upstream Herdr desktop installer.
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';
-import {fileURLToPath,pathToFileURL} from 'node:url';import {randomUUID} from 'node:crypto';import {execFileSync} from 'node:child_process';import {createInterface} from 'node:readline/promises';
+import {fileURLToPath,pathToFileURL} from 'node:url';import {randomUUID} from 'node:crypto';import {execFileSync,spawnSync} from 'node:child_process';import {createInterface} from 'node:readline/promises';
 import {validateDriveRoot} from './storage.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {hooksSettings} from './team-runtime.mjs';
 import {quotaStatusSettings} from './provider-quota.mjs';
+import {AI_TOOLS,findTool,toolPath,installMissing,loginOption,miniMaxLauncher} from './ai-tools.mjs';
+import {collectAgentStatus} from './agent-status.mjs';
 const source=path.dirname(fileURLToPath(import.meta.url));
 const quote=s=>"'"+String(s).replaceAll("'","'\\''")+"'";
 const xml=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
-export function findTool(name){for(const dir of [path.join(os.homedir(),'.local/bin'),...(process.env.PATH||'').split(path.delimiter)]){const p=path.join(dir,name);try{fs.accessSync(p,fs.constants.X_OK);if(fs.statSync(p).isFile())return p;}catch{}}throw Error(`缺少 ${name}，請依 README 官方來源安裝；登入與授權需由你親自完成。`);}
+export {findTool};
 export function mergeProjects(groups){
  const map=new Map();
  for(const group of groups)for(const item of group||[]){
@@ -27,10 +29,10 @@ export function deploymentPlan(input,tools){
  const cloud=path.join(os.homedir(),'Library/CloudStorage');if(path.resolve(home).startsWith(cloud+path.sep))throw Error('執行控制資料不得存進雲端同步資料夾。');
  let driveRoot=input.driveRoot?validateDriveRoot(input.driveRoot):null;
  const config={appHome:home,headless:true,stateRoot:path.join(home,'runtime/projects'),origin:input.origin,allowedLogin:input.login,port,projectRoot:driveRoot||input.projectRoot||path.join(os.homedir(),'HerdrProjects'),driveRoot,legacyProjects:input.legacyProjects||[],projectOrigins:input.projectOrigins||{}};
- config.codexQuotaCli=tools.codex;
+ config.codexQuotaCli=tools.codex||path.join(bin,'codex');
  if(tools.mmx)config.miniMaxQuotaCli=tools.mmx;
  const files=[];const add=(target,content,mode=0o600)=>files.push({target,content,mode});
- for(const name of ['package.json','package-lock.json','reply-recovery.mjs','jsonl.mjs','team-runtime.mjs','provider-usage.mjs','provider-quota.mjs','project-memory.mjs','project-archive.mjs','process-lock.mjs','process-tree.mjs','background.mjs','storage.mjs','checklist.mjs','direct.mjs','teamwork.mjs','queue-wake.mjs','agy-reply.mjs','minimax-reply.mjs','agent-policy.mjs','worker-chat.mjs'])add(path.join(home,name),fs.readFileSync(path.join(source,name)));
+ for(const name of ['package.json','package-lock.json','reply-recovery.mjs','jsonl.mjs','team-runtime.mjs','provider-usage.mjs','provider-quota.mjs','project-memory.mjs','project-archive.mjs','process-lock.mjs','process-tree.mjs','background.mjs','storage.mjs','checklist.mjs','direct.mjs','teamwork.mjs','queue-wake.mjs','agy-reply.mjs','minimax-reply.mjs','agent-policy.mjs','worker-chat.mjs','ai-tools.mjs','agent-status.mjs','host-accounts.mjs','user-memory.mjs'])add(path.join(home,name),fs.readFileSync(path.join(source,name)));
  const agyHooks=input.antigravityHooks||path.join(os.homedir(),'.gemini/config/hooks.json');let existingHooks={};
  try{existingHooks=JSON.parse(fs.readFileSync(agyHooks,'utf8'));if(!existingHooks||typeof existingHooks!=='object'||Array.isArray(existingHooks))throw Error('Invalid hooks file');}catch(e){if(e.code!=='ENOENT')throw e;}
  add(agyHooks,JSON.stringify({...existingHooks,'herdr-workbench-reply':{Stop:[{type:'command',command:quote(tools.node)+' '+quote(path.join(home,'agy-reply.mjs')),timeout:10}]}},null,2)+'\n');
@@ -52,7 +54,7 @@ export function deploymentPlan(input,tools){
  for(const [name,marker,command]of [['herdr-claude-task','@CLAUDE_COMMAND@','herdr-team-claude'],['herdr-codex-implement','@CODEX_COMMAND@','herdr-team-codex'],['herdr-minimax-cn','@MINIMAX_COMMAND@','herdr-team-minimax'],['herdr-antigravity-task','@ANTIGRAVITY_COMMAND@','herdr-team-antigravity']]){
   add(path.join(core,'templates',name+'.md'),fs.readFileSync(path.join(source,'templates',name+'.md'),'utf8').replaceAll(marker,quote(path.join(bin,command))));
  }
- for(const name of ['server.mjs','legacy-workers.mjs','agent-models.mjs','artifacts.mjs','attachments.mjs','usage.mjs','push.mjs','tasks.mjs','agent-management.mjs','index.html','app.js','client.mjs','style.css','format.mjs','viewport.mjs','activity.mjs','message-list.mjs','blob.mjs','outbox.mjs','manifest.webmanifest','sw.js','app-icon.svg','icon-192.png','icon-512.png','apple-touch-icon.png','sheep.svg','shepherd.svg'])add(path.join(home,'web',name),fs.readFileSync(path.join(source,'web',name)));
+ for(const name of ['server.mjs','legacy-workers.mjs','agent-models.mjs','artifacts.mjs','attachments.mjs','usage.mjs','push.mjs','tasks.mjs','agent-management.mjs','index.html','app.js','client.mjs','style.css','format.mjs','viewport.mjs','activity.mjs','message-list.mjs','blob.mjs','outbox.mjs','host-settings.mjs','manifest.webmanifest','sw.js','app-icon.svg','icon-192.png','icon-512.png','apple-touch-icon.png','sheep.svg','shepherd.svg'])add(path.join(home,'web',name),fs.readFileSync(path.join(source,'web',name)));
  add(path.join(home,'team-claude-settings.json'),JSON.stringify({...hooksSettings(path.join(home,'team-runtime.mjs'),tools.node),...quotaStatusSettings('claude',home,tools.node),...networkSettings('claude',input.networkPreapproved)},null,2)+'\n');
  add(path.join(home,'team-antigravity-settings.json'),JSON.stringify({...quotaStatusSettings('antigravity',home,tools.node),...networkSettings('antigravity',input.networkPreapproved)},null,2)+'\n');
  add(path.join(home,'agent-policy.json'),JSON.stringify({networkPreapproved:input.networkPreapproved===true,skillInstall:'ask'},null,2)+'\n');
@@ -65,7 +67,8 @@ export function deploymentPlan(input,tools){
   const plist=`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>${xml(label)}</string><key>ProgramArguments</key><array><string>${xml(tools.node)}</string><string>${xml(program)}</string></array><key>WorkingDirectory</key><string>${xml(home)}</string><key>EnvironmentVariables</key><dict><key>PATH</key><string>${xml(envPath)}</string><key>HERDR_WORKBENCH_HOME</key><string>${xml(home)}</string></dict><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>10</integer><key>StandardOutPath</key><string>${xml(path.join(home,'logs',kind+'.log'))}</string><key>StandardErrorPath</key><string>${xml(path.join(home,'logs',kind+'.error.log'))}</string></dict></plist>`;
   add(target,plist);agents.push({label,target});
  }
- const links=Object.entries(tools).flatMap(([name,target])=>{const dest=path.join(bin,name);if(path.resolve(target)===dest)return[];try{fs.lstatSync(dest);return[];}catch(e){if(e.code!=='ENOENT')throw e;}return[{target:dest,source:target}];});
+ const miniMax=miniMaxLauncher(bin,tools.mcode);if(miniMax)add(miniMax.target,miniMax.content,0o755);
+ const links=Object.entries(tools).filter(([name])=>name!=='mcode').flatMap(([name,target])=>{const dest=path.join(bin,name);if(path.resolve(target)===dest)return[];try{fs.lstatSync(dest);return[];}catch(e){if(e.code!=='ENOENT')throw e;}return[{target:dest,source:target}];});
  return {config,files,links,agents};
 }
 export function applyDeployment(plan){
@@ -84,6 +87,32 @@ export function applyDeployment(plan){
  fs.mkdirSync(path.join(plan.config.appHome,'logs'),{recursive:true,mode:0o700});fs.mkdirSync(plan.config.projectRoot,{recursive:true,mode:0o700});
  return backup;
 }
+async function question(text){const ui=createInterface({input:process.stdin,output:process.stdout});try{return(await ui.question(text)).trim();}finally{ui.close();}}
+const yes=async text=>/^[yY]$/.test(await question(text+' [y/N] '));
+// Read-only: the address and account this Mac already uses on its own tailnet.
+export function parseTailscale(text){
+ const data=JSON.parse(text),host=String(data.Self?.DNSName||'').replace(/\.$/,''),login=data.User?.[data.Self?.UserID]?.LoginName;
+ return host&&login?{origin:'https://'+host,login}:null;
+}
+function tailscaleIdentity(){
+ for(const file of [toolPath('tailscale'),'/Applications/Tailscale.app/Contents/MacOS/Tailscale']){
+  if(file)try{const found=parseTailscale(execFileSync(file,['status','--json'],{encoding:'utf8',timeout:10000,stdio:['ignore','pipe','ignore']}));if(found)return found;}catch{}
+ }
+ return null;
+}
+// Each vendor's own sign-in runs here in the owner's terminal; nothing is typed for them.
+async function signIn(){
+ for(const {name,loggedIn,path:file}of collectAgentStatus()){
+  const tool=AI_TOOLS.find(tool=>tool.name===name);if(!file||loggedIn!==false||!tool.logins.length)continue;
+  console.log('\n'+tool.label+' 還沒登入。');
+  for(const {id,label}of tool.logins){
+   if(!await yes('現在'+label+'嗎？'))continue;
+   const option=loginOption(name,id);if(option.note)console.log(option.note);
+   if(spawnSync(file,option.args,{stdio:'inherit'}).status!==0)console.log('沒有完成登入，之後可以在「設定 → AI 帳號」再試。');
+   break;
+  }
+ }
+}
 async function main(){
  if(process.platform!=='darwin')throw Error('背景安裝器目前僅支援 macOS；Windows 不支援這套 POSIX 啟動器，Linux 尚未實機驗證。');
  if(Number(process.versions.node.split('.')[0])<20)throw Error('需要 Node.js 20+；建議 Node.js 24 LTS。');
@@ -95,19 +124,29 @@ async function main(){
  try{input.networkPreapproved=JSON.parse(fs.readFileSync(path.join(existingHome,'agent-policy.json'))).networkPreapproved===true;}catch(e){if(e.code!=='ENOENT')throw e;}
  if(previous){input.origin??=previous.origin;input.login??=previous.allowedLogin;input.port??=previous.port;input.projectRoot??=previous.projectRoot;input.driveRoot??=previous.driveRoot;input.legacyProjects=previous.legacyProjects;input.projectOrigins=previous.projectOrigins;}
  if(!input.origin||!input.login){
+  const found=tailscaleIdentity();
+  if(found){input.origin||=found.origin;input.login||=found.login;console.log('已從這台電腦的 Tailscale 讀到：'+input.origin+'（'+input.login+'）');}
+ }
+ if(!input.origin||!input.login){
   if(!process.stdin.isTTY)throw Error('首次設定需提供 --origin 與 --login，或在互動式終端執行 Install.command。');
-  const ui=createInterface({input:process.stdin,output:process.stdout});try{input.origin||=(await ui.question('Tailscale HTTPS 網址（不含 /herdr）：')).trim();input.login||=(await ui.question('Tailscale LoginName：')).trim();}finally{ui.close();}
+  console.log('讀不到 Tailscale。請先安裝並登入 https://tailscale.com/download ，再重新開啟；或自行填寫：');
+  input.origin||=await question('Tailscale HTTPS 網址（不含 /herdr）：');input.login||=await question('Tailscale LoginName：');
  }
  if(flags.has('--import-desktop')){
   const old=path.join(os.homedir(),'.config/herdr-app'),groups=[];
   for(const [file,key]of [[path.join(existingHome,'web/projects.json'),null],[path.join(old,'shared.json'),'team-chat.projects'],[path.join(old,'web/projects.json'),null]]){try{const data=JSON.parse(fs.readFileSync(file));groups.push(key?data[key]||[]:data);}catch(e){if(e.code!=='ENOENT')throw e;}}
   input.projects=mergeProjects(groups);input.legacyProjects=[...new Set([...(previous?.legacyProjects||[]),...groups.slice(1).flatMap(list=>list.map(p=>fs.realpathSync(p.folder)))])];
  }
- const tools={node:process.execPath,...Object.fromEntries(['hc','claude','codex','mcode','agy'].map(name=>[name,findTool(name)]))};
+ const interactive=flags.has('--confirm')&&!flags.has('--dry-run')&&process.stdin.isTTY;
+ if(interactive)await installMissing({ask:yes});
+ const tools={node:process.execPath};
+ for(const {name}of AI_TOOLS){const file=toolPath(name);if(file)tools[name]=file;}
+ if(!tools.hc)findTool('hc');
+ if(!tools.claude&&!tools.codex)throw Error('Claude 和 ChatGPT（Codex）至少要裝好一個，才能開始使用。');
  try{tools.mmx=findTool('mmx');}catch{}
  const plan=deploymentPlan(input,tools);console.log(JSON.stringify({mode:'background',dependencies:{command:'npm ci --omit=dev --ignore-scripts --no-audit --no-fund',lockfile:'package-lock.json',installScripts:false},files:plan.files.map(f=>f.target),links:plan.links,projects:input.projects?.length||0,drive:plan.config.driveRoot?'configured':'needs_login',miniMaxQuota:!!plan.config.miniMaxQuotaCli,launchAgents:plan.agents.map(a=>a.label)},null,2));
  if(flags.has('--dry-run')){console.log('Dry run：未寫入檔案、未啟動代理、未修改 Tailscale。');return;}
- if(flags.has('--confirm')){if(!process.stdin.isTTY)throw Error('請在主機互動式終端確認安裝。');const ui=createInterface({input:process.stdin,output:process.stdout});let answer;try{answer=await ui.question('依上列範圍備份並安裝？[y/N] ');}finally{ui.close();}if(!/^[yY]$/.test(answer.trim())){console.log('已取消，未安裝。');return;}}
+ if(flags.has('--confirm')){if(!process.stdin.isTTY)throw Error('請在主機互動式終端確認安裝。');if(!await yes('依上列範圍備份並安裝？')){console.log('已取消，未安裝。');return;}}
  const backup=applyDeployment(plan);console.log('備份：'+backup);
  const npm=findTool('npm');execFileSync(npm,['ci','--omit=dev','--ignore-scripts','--no-audit','--no-fund'],{cwd:plan.config.appHome,stdio:'inherit'});
  if(!flags.has('--no-start'))for(const a of plan.agents){
@@ -116,6 +155,7 @@ async function main(){
   let error;for(let n=0;n<8;n++){try{execFileSync('launchctl',['bootstrap',domain,a.target],{stdio:'pipe'});error=null;break;}catch(e){error=e;await delay(250);}}
   if(error)throw Error('無法載入背景服務 '+a.label+'；請檢查使用者 LaunchAgent 與本機 logs，不需要 root。');
  }
+ if(interactive)await signIn();
  console.log('背景服務已安裝。請依 README 將 Tailscale Serve /herdr 指向 http://127.0.0.1:'+plan.config.port+'。這不會啟用 Funnel。');
  if(!plan.config.driveRoot)console.log('Google Drive 尚未連線：完成官方桌面版登入，再以 --drive-root 指定串流資料夾。');
 }

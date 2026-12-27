@@ -7,6 +7,9 @@ import {footerModel,mergeModel,terminalProvider,validModel} from './agent-models
 import {providerUsageRecords} from '../provider-usage.mjs';
 import {codexQuotaRefresher,miniMaxQuotaRefresher,readQuotas} from '../provider-quota.mjs';
 import {projectMemory,saveProjectMemory} from '../project-memory.mjs';
+import {userMemory,remember,forget,setAutoMemory} from '../user-memory.mjs';
+import {hostAccounts} from '../host-accounts.mjs';
+import {localModels,cliModels} from '../ai-tools.mjs';
 import {createPushStore} from './push.mjs';
 import {artifactReferences,driveArtifactLink,readArtifact} from './artifacts.mjs';
 import {messageWithAttachments,uploadAttachment} from './attachments.mjs';
@@ -267,6 +270,7 @@ export function createServer(config) {
   };
   const publicArtifacts=task=>artifactReferences(task).map(({index,name,kind})=>({index,name,kind}));
   const push=createPushStore({home,origin:config.origin,send:config.pushSend});
+  const accounts=config.accounts||hostAccounts({home,headless:!!config.headless});
   const quotaClis=config.headless?{codex:config.codexQuotaCli,minimax:config.miniMaxQuotaCli}:{};
   const refreshCodex=codexQuotaRefresher(home,quotaClis.codex);
   const refreshMiniMax=miniMaxQuotaRefresher(home,quotaClis.minimax);
@@ -502,6 +506,11 @@ export function createServer(config) {
         if(!project||!chat)throw failure('缺少即時更新的專案或對話。');
         const {c,p}=selection(project,chat);watchUpdates(res,c,p);return;
       }
+      if(req.method==='GET'&&route==='/api/accounts'){json(200,await accounts.list());return;}
+      if(req.method==='GET'&&route==='/api/connections'){json(200,await accounts.connections());return;}
+      if(req.method==='GET'&&route==='/api/local-models'){json(200,{servers:await localModels(config.localServers)});return;}
+      if(req.method==='GET'&&route==='/api/models'){json(200,await(config.cliModels||cliModels)(url.searchParams.get('provider')));return;}
+      if(req.method==='GET'&&route==='/api/user-memory'){json(200,userMemory(home));return;}
       if(req.method==='GET'&&route==='/api/notifications-key'){json(200,{publicKey:push.publicKey()});return;}
       if(req.method==='GET'&&route==='/api/state'){
         refreshCodex();refreshMiniMax();
@@ -556,6 +565,19 @@ export function createServer(config) {
         if(req.headers.origin!==config.origin || req.headers['x-herdr-csrf']!==csrf || !String(req.headers['content-type']).startsWith('application/json'))throw failure('請重新整理頁面後再試。',403);
         let body='';for await(const chunk of req){body+=chunk;if(Buffer.byteLength(body)>32768)throw failure('內容過長。',413);}
         const data=JSON.parse(body);
+        if(route==='/api/accounts'){
+          if(data.action==='install')json(200,accounts.install(data.name));
+          else if(data.action==='login')json(200,await accounts.login(data.name,data.option));
+          else throw failure('不支援的帳號操作。');
+          return;
+        }
+        if(route==='/api/user-memory'){
+          if(data.action==='save')remember(home,data);
+          else if(data.action==='remove')forget(home,data.id);
+          else if(data.action==='auto')setAutoMemory(home,data.auto);
+          else throw failure('不支援的記憶操作。');
+          json(200,userMemory(home));return;
+        }
         if(route==='/api/storage'){
           if(!config.headless)throw failure('請先完成背景版安裝，再設定主機儲存位置。');
           let folder;try{folder=validateDriveRoot(data.folder);}catch(e){throw failure(e.message);}
@@ -685,7 +707,7 @@ export function createServer(config) {
         }
         throw failure('找不到操作。',404);
       }
-      if(req.method==='GET'&&['/','/index.html','/style.css','/app.js','/client.mjs','/format.mjs','/viewport.mjs','/activity.mjs','/message-list.mjs','/tasks.mjs','/blob.mjs','/outbox.mjs','/sheep.svg','/shepherd.svg','/manifest.webmanifest','/sw.js','/app-icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png'].includes(route)){
+      if(req.method==='GET'&&['/','/index.html','/style.css','/app.js','/client.mjs','/format.mjs','/viewport.mjs','/activity.mjs','/message-list.mjs','/tasks.mjs','/blob.mjs','/outbox.mjs','/host-settings.mjs','/sheep.svg','/shepherd.svg','/manifest.webmanifest','/sw.js','/app-icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png'].includes(route)){
         if(url.pathname==='/herdr'){res.writeHead(302,{Location:'/herdr/'});res.end();return;}
         const name=route==='/'?'index.html':route.slice(1);res.writeHead(200,{'Content-Type':contentTypes[path.extname(name)]});res.end(readStatic(path.join(root,name)));return;
       }

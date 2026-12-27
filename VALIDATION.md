@@ -6,6 +6,17 @@
 
 ## 實際通過
 
+### 0.8.11-dev · v65
+
+- 自動測試通過，涵蓋：已安裝的工具不重裝、安裝失敗不影響其他工具、登入只能執行固定的官方指令、新 API 的身分／Origin／CSRF 驗證、本地與線上 Codex 不共用終端、長期記憶的來源限制與敏感內容阻擋。
+- `hc`、Claude、Codex、MiniMax、Antigravity 的官方安裝程式在 Linux 隔離資料夾實際執行，版本指令正常，第二次執行全部跳過。Node.js 的 Mac 版實際下載、核對 SHA-256 並解壓。
+- Codex CLI 0.180.0 以 `--oss` 連接模擬的 Ollama 伺服器，完成一輪對話與回報；請求只送到本機。
+- 成員選擇模型：真實 Codex CLI 回傳可用清單；真實 Claude CLI（假金鑰、無法連線）接受簡稱並顯示預期的切換文字；未登入的 Antigravity 顯示登入提示。MiniMax 登入前顯示內建名稱。
+- Chromium 桌面與模擬手機尺寸，以假資料操作 AI 帳號、連接服務、長期記憶與本地模型選單，沒有頁面錯誤。
+- 全新的 GitHub macOS 15 主機（Apple Silicon）實際執行安裝器：下載 Node.js 與五個工具、安裝背景服務，`/api/accounts` 正常回應；第二次執行五個工具全部跳過。沒有登入任何帳號，也沒有啟動代理。[執行紀錄](https://github.com/virus11456/herdr-workbench/actions/workflows/mac-install.yml)
+
+尚未驗證：使用者自己的 Mac 與手機、各家帳號實際登入、登入後的 MiniMax 與 Google 模型清單、換模型後的真實對話、真實 Ollama／LM Studio 模型、真實 Gmail／Drive／行事曆／GitHub／Vercel 連線（狀態頁依 Claude 官方文件的輸出格式解析），以及記憶在真實模型上的效果。
+
 ### 0.8.11-dev · v64
 
 本版改寫畫面，並新增成員互傳訊息、群組對話與即時喚醒派送。全部驗證都在 Linux 的隔離資料夾完成，沒有啟動任何真實代理，也沒有碰正式主機。

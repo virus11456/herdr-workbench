@@ -148,14 +148,14 @@ export function minimaxTurnUsage(event,configDir=path.join(os.homedir(),'.minima
  return {identity:id+'/'+turn,tokens:nonempty(sum([...replies.values()]))};
 }
 
-export function saveProviderUsage(c,provider,event,source){
+export function saveProviderUsage(c,provider,event,source,recordAs=provider){
  if(!c.usageDir||!c.terminal)return;
  try{
   const usage=provider==='claude'?claudeTurnUsage(event,c.cwd):provider==='codex'?codexTurnUsage(event,c.cwd):
    provider==='minimax'&&source?minimaxTurnUsage(source):provider==='antigravity'?source:null;
   if(!usage?.identity||(!usage.tokens&&!usage.quota))return;
   const key=createHash('sha256').update(provider+'\n'+usage.identity).digest('hex');
-  const record={key,provider,tokens:usage.tokens,...(usage.quota?{quota:usage.quota}:{})};
+  const record={key,provider:recordAs,tokens:usage.tokens,...(usage.quota?{quota:usage.quota}:{})};
   fs.mkdirSync(c.usageDir,{recursive:true,mode:0o700});
   fs.appendFileSync(path.join(c.usageDir,'provider-usage.jsonl'),JSON.stringify(record)+'\n',{mode:0o600});
  }catch{

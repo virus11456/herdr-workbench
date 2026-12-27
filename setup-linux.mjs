@@ -9,7 +9,8 @@
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
-import {deploymentPlan,applyDeployment,findTool} from './setup.mjs';
+import {deploymentPlan,applyDeployment} from './setup.mjs';
+import {findTool} from './ai-tools.mjs';
 
 // Pure content builders, exported for tests. Importing this module must not
 // run a deployment; main() below only runs when the file is executed directly.
