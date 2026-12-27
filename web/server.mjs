@@ -18,10 +18,12 @@ import {messageWithAttachments,uploadAttachment} from './attachments.mjs';
 import {checklist} from '../checklist.mjs';
 import {tailLines} from '../jsonl.mjs';
 import {sidebarState,updateSidebar,rosterRevision,manageAgent,managementActive} from './agent-management.mjs';
-import {projectWork,projectCards,removeMethod,methods,publicMethod} from '../workflow.mjs';
+import {projectWork,projectCards,drafts as savedDrafts,removeMethod,methods,publicMethod} from '../workflow.mjs';
 import {routines,changeRoutine,publicRoutine} from '../routines.mjs';
+import {searchRows,searchTerms} from '../search.mjs';
+import {accountItems,awakeItem,coreItem,guardItem,guardStops,guardedTools,notificationItem,routineItems,serviceItem,startQueue} from '../health.mjs';
 import {wakeQueue} from '../queue-wake.mjs';
-import {answerDraft,enqueueDirect,adoptWorkerChat,pendingRegistrations,decideSkillRequest,retryDirect,chatTaskControls,actOnChatTask,withRosterState} from '../direct.mjs';
+import {uncheckedMembers,answerDraft,enqueueDirect,adoptWorkerChat,pendingRegistrations,decideSkillRequest,retryDirect,chatTaskControls,actOnChatTask,withRosterState} from '../direct.mjs';
 import {publicGroups,groupById,groupOwner,saveGroup,removeGroup,postToGroup,stopGroup} from '../teamwork.mjs';
 import {validateDriveRoot,storageStatus,serviceAlive} from '../storage.mjs';
 import qrcode from 'qrcode-generator';
@@ -196,7 +198,7 @@ export function createServer(config) {
     }catch(error){if(error.code!=='ENOENT')throw error;return {version:'empty',rows:[],deliveries:new Map(),activity:new Map()};}
   }
   const groupFor=(c,owner)=>typeof owner==='string'&&owner.startsWith('group:')?groupById(c,owner.slice(6)):null;
-  function agentTimeline(p,c,chat,requestedAgent,before,known){
+  function agentTimeline(p,c,chat,requestedAgent,before,known,until){
     const members=roster(c),lead=leadAgent(p,members,coordinatorProfile(c));
     if(requestedAgent&&requestedAgent!==legacyAgent&&!members.some(a=>a.id===requestedAgent)&&!groupFor(c,requestedAgent))throw failure('找不到這位專案代理。',404);
     const agent=requestedAgent||lead;
@@ -213,9 +215,30 @@ export function createServer(config) {
     records.sort((a,b)=>a.time-b.time||a.order-b.order||a.index-b.index);
     const end=before?records.findIndex(r=>r.key===before):records.length;
     if(end<0)throw failure('訊息清單已更新，請重新整理後再試。',409);
-    const start=Math.max(0,end-100),page=records.slice(start,end);
+    // Going to a found message loads everything from there on, with some lines above it.
+    const wanted=until?records.findIndex(r=>r.key===until):-1;if(until&&wanted<0)throw failure('這則訊息已經不在了。',404);
+    const start=Math.max(0,until?Math.min(end-100,wanted-20):end-100),page=records.slice(start,end);
     return {agent,revision,before:start>0?page[0].key:null,messages:page.map(r=>({...r.row,delivery:r.delivery,
       sourceChat:r.chat,timelineId:r.key,timelineAt:r.time,timelineOrder:r.order,timelineIndex:r.index}))};
+  }
+  // Every line people and members said, and the letters waiting on cards.
+  function search(query){
+    const rows=[];let unread=0;if(searchTerms(query).join('').length<2)return{results:[],more:false,unread};
+    for(const p of projects()){
+      try{
+        const base=ctx(p.folder,null),members=roster(base),letters=new Map(savedDrafts(base).map(d=>[d.id,[d.to,d.subject,d.body].join(' ')]));
+        const known=owner=>owner===legacyAgent?!p.agentWorkspace:members.some(a=>a.id===owner)||!!groupFor(base,owner);
+        for(const entry of p.chats){
+          const scope=entry.id==='legacy'?base:ctx(p.folder,null,undefined,entry.id);
+          for(const {row,index,owner,time} of transcript(scope).rows){
+            const letter=row.kind==='card'&&letters.get(row.card?.id);if(!letter&&(!['user','reply','peer'].includes(row.kind)||row.quiet)||!known(owner))continue;
+            rows.push({row:letter?{...row,text:letter}:row,project:p.id,agent:owner,key:entry.id+':'+index,time:Number.isFinite(time)?time:0});
+          }
+        }
+      }catch(error){console.error('Herdr search:',error.message);unread++;}
+    }
+    const {results,more}=searchRows(rows,query);
+    return{more,unread,results:results.map(({row,...found})=>({...found,kind:row.kind==='card'?'card':row.kind,speaker:row.kind==='user'?null:row.agentId||row.from||null}))};
   }
   // The conversation each member was last active in. Opening a member goes there.
   function conversationHomes(p){
@@ -554,6 +577,15 @@ export function createServer(config) {
     poller=setInterval(()=>{const stamp=updateStamp(c,p);if(stamp!==lastStamp){lastStamp=stamp;changed();}},process.platform==='darwin'?1000:5000);poller.unref();
     send('ready');heartbeat=setInterval(()=>{if(!closed)res.write(': heartbeat\n\n');},15000);heartbeat.unref();
   }
+  // Signing in is asked separately: the tools take a few seconds to answer.
+  async function health(part){
+    const used=[...new Set(projects().flatMap(p=>{try{return roster(ctx(p.folder,null)).map(agent=>agent.provider);}catch{return[];}}))];
+    if(part==='accounts')return accountItems((await accounts.list()).accounts,used);
+    const older=projects().reduce((sum,p)=>{try{return sum+uncheckedMembers(ctx(p.folder,null));}catch{return sum;}},0);
+    let answers=true;try{await core(['ls','--json']);}catch{answers=false;}
+    return[...(config.headless?[serviceItem(serviceAlive(home),process.platform==='darwin'||!!config.startQueue)]:[]),coreItem(answers),notificationItem(push.devices()),awakeItem(awake.status()),
+      guardItem(used,(config.guardedTools||guardedTools)(home),guardStops(home),Date.now(),older),...routineItems(routines(home))].filter(Boolean);
+  }
   const server=http.createServer(async(req,res)=>{
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');
     res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
@@ -598,11 +630,13 @@ export function createServer(config) {
         const choice=choose(project,requested,true,agent),{p,chat,c}=selection(choice.p.id,choice.chat);
         json(200,{project:p.id,chat,timeline:agentTimeline(p,c,chat,knownOwner(c,agent),null,timelineRevision)});return;
       }
+      if(req.method==='GET'&&route==='/api/search'){json(200,search((url.searchParams.get('q')||'').slice(0,100)));return;}
+      if(req.method==='GET'&&route==='/api/health'){json(200,{items:await health(url.searchParams.get('part'))});return;}
       if(req.method==='GET'&&route==='/api/history'){
-        const {project,chat,agent,before}=Object.fromEntries(url.searchParams);
-        if(!project||!chat||!/^([a-z0-9][a-z0-9-]{0,63}):\d{1,12}$/.test(before||''))throw failure('缺少較早訊息的位置。');
+        const {project,chat,agent,before,until}=Object.fromEntries(url.searchParams);
+        if(!project||!chat||!/^([a-z0-9][a-z0-9-]{0,63}):\d{1,12}$/.test(before||'')||until&&!/^([a-z0-9][a-z0-9-]{0,63}):\d{1,12}$/.test(until))throw failure('缺少較早訊息的位置。');
         const {p,c}=selection(project,chat);
-        json(200,agentTimeline(p,c,chat,agent,before));return;
+        json(200,agentTimeline(p,c,chat,agent,before,null,until));return;
       }
       if(req.method==='GET'&&route==='/api/artifact'){
         const {project,chat,kind,id,index,mode}=Object.fromEntries(url.searchParams);
@@ -643,6 +677,10 @@ export function createServer(config) {
           return;
         }
         if(route==='/api/awake'){json(200,awake.set(data.on));return;}
+        if(route==='/api/health'){
+          if(data.action!=='service'||!config.headless)throw failure('不支援的操作。');
+          await(config.startQueue||startQueue)({home});json(200,{ok:true});return;
+        }
         if(route==='/api/update'){
           if(data.action==='start')await updates.start();
           else if(data.action==='auto')options.set('autoUpdate',data.auto);
@@ -795,7 +833,7 @@ export function createServer(config) {
         }
         throw failure('找不到操作。',404);
       }
-      if(req.method==='GET'&&['/','/index.html','/style.css','/app.js','/client.mjs','/format.mjs','/viewport.mjs','/activity.mjs','/message-list.mjs','/tasks.mjs','/blob.mjs','/outbox.mjs','/host-settings.mjs','/cards.mjs','/sheep.svg','/shepherd.svg','/manifest.webmanifest','/sw.js','/app-icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png'].includes(route)){
+      if(req.method==='GET'&&['/','/index.html','/style.css','/app.js','/client.mjs','/format.mjs','/viewport.mjs','/activity.mjs','/message-list.mjs','/tasks.mjs','/blob.mjs','/outbox.mjs','/host-settings.mjs','/cards.mjs','/health.mjs','/search.mjs','/sheep.svg','/shepherd.svg','/manifest.webmanifest','/sw.js','/app-icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png'].includes(route)){
         if(url.pathname==='/herdr'){res.writeHead(302,{Location:'/herdr/'});res.end();return;}
         const name=route==='/'?'index.html':route.slice(1);res.writeHead(200,{'Content-Type':contentTypes[path.extname(name)]});res.end(readStatic(path.join(root,name)));return;
       }

@@ -4,7 +4,13 @@
 
 牧羊人的 AI 工作台。每個專案從一隻「領頭羊」開始，牠可以拆解目標、派工、收回報和驗收。你也能直接和 Claude、Codex、MiniMax 或 Google 個人版 Antigravity 代理聊天，交付任務或附檔。領頭羊可改名和設定模型，你也能任命其他代理協調。
 
-目前版本 **0.8.11-dev · v68**（介面版本 `20261227-client68`）。下載 [macOS 安裝檔（dmg）](downloads/herdr-workbench-0.8.11-dev-v68.dmg)，點兩下打開，再點兩下「安裝 Herdr」。Mac 若說無法驗證開發者，到「系統設定 → 隱私權與安全性」按「強制打開」；這個安裝檔沒有 Apple 開發者簽章。也可以下載 [zip](downloads/herdr-workbench-0.8.11-dev-v68.zip)（[SHA-256](downloads/herdr-workbench-0.8.11-dev-v68.zip.sha256)），解壓後開啟 `Install.command`。安裝包使用官方 CLI 依賴，驗證範圍見 [VALIDATION.md](VALIDATION.md)。
+目前版本 **0.8.11-dev · v69**（介面版本 `20261227-client69`）。下載 [macOS 安裝檔（dmg）](downloads/herdr-workbench-0.8.11-dev-v69.dmg)，點兩下打開，再點兩下「安裝 Herdr」。Mac 若說無法驗證開發者，到「系統設定 → 隱私權與安全性」按「強制打開」；這個安裝檔沒有 Apple 開發者簽章。也可以下載 [zip](downloads/herdr-workbench-0.8.11-dev-v69.zip)（[SHA-256](downloads/herdr-workbench-0.8.11-dev-v69.zip.sha256)），解壓後開啟 `Install.command`。安裝包使用官方 CLI 依賴，驗證範圍見 [VALIDATION.md](VALIDATION.md)。
+
+v69 新增：
+
+- **健康檢查**：「設定 → 健康檢查」逐項列出背景服務、每個 AI 的登入、手機網址、通知、Mac 會不會睡著、定時工作有沒有準時做。有問題的排在最上面，用白話說明；能處理的旁邊直接有按鈕。
+- **沒有同意就送不出去**：成員用連接的服務寄信、邀請、分享、發布或刪除時，Herdr 會先核對你有沒有按同意，收件人、主旨和內容也要和你看到的一樣，按一次只能用一次，同意寄信也不等於同意發布或刪除。它靠工具名稱判斷，少見的服務可能認不出來。Claude 已用真正的程式配上假信箱實測；MiniMax 和 Google 裝了同樣的檢查，還沒有實測。ChatGPT 不經過這道檢查，它自己會停下來在 Mac 上問你。成員用終端機指令或瀏覽器做的事，Herdr 擋不到。
+- **搜尋說過的話**：左上角的放大鏡除了找成員，也能找所有專案裡說過的話和信件內容。打「王先生報價」也找得到「王先生的報價」，點一下就跳到那一句。
 
 v68 新增：
 
