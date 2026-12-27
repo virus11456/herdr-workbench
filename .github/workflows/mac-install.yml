@@ -84,6 +84,18 @@ jobs:
           post awake '{"on":false}'; sleep 1
           ! pgrep -f 'caffeinate -i -w'
         shell: bash -e {0}
+      - name: The repair button in the health check brings the stopped service back
+        run: |
+          . "$RUNNER_TEMP/api.sh"
+          service() { get health | "$HOME/.local/node/bin/node" -p 'const all=JSON.parse(require("fs").readFileSync(0));(all.items||all).find(item=>item.id==="service").state'; }
+          until_is() { for n in $(seq 30); do test "$(service)" = "$1" && return; sleep 2; done; get health; return 1; }
+          until_is good
+          launchctl bootout "gui/$(id -u)/dev.herdr.workbench-queue"
+          until_is bad
+          post health '{"action":"service"}'; echo
+          until_is good
+          launchctl print "gui/$(id -u)/dev.herdr.workbench-queue" | grep 'state = running'
+        shell: bash -e {0}
       - name: One press installs the next version, and a broken one is undone
         run: |
           . "$RUNNER_TEMP/api.sh"
