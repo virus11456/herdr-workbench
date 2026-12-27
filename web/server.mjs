@@ -14,6 +14,7 @@ import {checklist} from '../checklist.mjs';
 import {tailLines} from '../jsonl.mjs';
 import {sidebarState,updateSidebar,rosterRevision,manageAgent,managementActive} from './agent-management.mjs';
 import {enqueueDirect,adoptWorkerChat,pendingRegistrations,decideSkillRequest,retryDirect,chatTaskControls,actOnChatTask,withRosterState} from '../direct.mjs';
+import {publicGroups,groupById,groupOwner,saveGroup,removeGroup,postToGroup,stopGroup} from '../teamwork.mjs';
 import {validateDriveRoot,storageStatus,serviceAlive} from '../storage.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -56,6 +57,26 @@ function categoryName(value){
   const name=value.trim();
   return name==='未分類'?'':name;
 }
+// The queue worker holds the shared state lock while it talks to a terminal.
+// Wait for it without blocking this process: every other request, including the
+// chat the user is looking at, keeps being served meanwhile.
+export async function whenUnlocked(c,action,{waitMs=8000,stepMs=60}={}){
+  const until=Date.now()+waitMs;
+  for(;;){
+    try{return action({...c,lockAttempts:1});}
+    catch(error){
+      if(error.code!=='STATE_BUSY')throw error;
+      if(Date.now()>=until)throw failure('主機正在處理另一則訊息，這次沒有送出，請再試一次。',503);
+    }
+    await new Promise(resolve=>setTimeout(resolve,stepMs));
+  }
+}
+// One quiet line for the chat list: no Markdown marks, no attachment preamble.
+export function previewText(text){
+  const [body,files]=String(text??'').split('請先讀取以下專案附件。');
+  const line=body.replace(/```[^\n]*/g,' ').replace(/^\s*(?:#{1,6}|[-*]|\d+\.)\s+/gm,'').replace(/\*\*|`/g,'').replace(/\s+/g,' ').trim();
+  return Array.from(line||(files!==undefined?'附件':'')).slice(0,120).join('');
+}
 export function createServer(config) {
   if(!config.allowedLogin||!/^https:\/\/[a-z0-9.-]+(?::[0-9]+)?$/.test(config.origin))throw Error('An explicit Tailnet login and HTTPS origin are required.');
   const home=config.appHome || path.join(os.homedir(),'.config/herdr-app');
@@ -87,16 +108,29 @@ export function createServer(config) {
     projectsCache={version,list};
     return list;
   };
-  const activityCache=new Map();
+  const activityCache=new Map(),summaries=new Map();
   const legacyAgent='__coordinator__';
-  const transcriptOwner=row=>row.direct?(row.target||row.agentId):legacyAgent;
+  const transcriptOwner=row=>row.group?groupOwner(row.group):row.direct?(row.target||row.agentId):legacyAgent;
   const leadAgent=(p,members,profile)=>profile.agentId||(p.agentWorkspace&&(members.find(a=>a.id==='starter')?.id||members[0]?.id))||legacyAgent;
+  const emptySummary={version:'empty',activity:new Map(),latest:new Map(),owners:new Set()};
+  // The chat list needs only the last line of every conversation. That summary
+  // is tiny, so it is kept for all of them even when the parsed rows are not.
+  function transcriptSummary(scope){
+    const file=path.join(scope.teamDir,'messages.jsonl');
+    let version;
+    try{const stat=fs.statSync(file);version=[stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs].join(':');}
+    catch(error){if(error.code!=='ENOENT')throw error;return emptySummary;}
+    const known=summaries.get(file);
+    if(known?.version===version)return known;
+    transcript(scope);
+    return summaries.get(file)||emptySummary;
+  }
   function transcript(scope){
     const file=path.join(scope.teamDir,'messages.jsonl');
     try{
       const stat=fs.statSync(file),version=[stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs].join(':'),previous=activityCache.get(file);
-      if(previous?.version===version)return previous;
-      const activity=new Map(),rows=[],deliveries=new Map();
+      if(previous?.version===version){activityCache.delete(file);activityCache.set(file,previous);return previous;}
+      const activity=new Map(),latest=new Map(),owners=new Set(),rows=[],deliveries=new Map();
       const lines=fs.readFileSync(file,'utf8').split('\n');
       for(const [index,line] of lines.entries()){
         if(!line)continue;
@@ -109,8 +143,8 @@ export function createServer(config) {
         }
         const owner=transcriptOwner(row),time=Date.parse(row.time);
         if(!owner)continue;
-        rows.push({row,index,owner,time});
-        if(!['user','reply','collaboration'].includes(row.kind)||!Number.isFinite(time))continue;
+        rows.push({row,index,owner,time});owners.add(owner);
+        if(!['user','reply','collaboration','peer'].includes(row.kind)||!Number.isFinite(time))continue;
         const entry=activity.get(owner)||{time,title:''};
         entry.time=Math.max(entry.time,time);
         if(!entry.title&&row.kind==='user'&&typeof row.text==='string'){
@@ -118,7 +152,13 @@ export function createServer(config) {
           entry.title=first.startsWith('請先讀取以下專案附件。')?'附件對話':Array.from(first).slice(0,36).join('');
         }
         activity.set(owner,entry);
+        const shown=latest.get(owner)||{at:0,replyAt:0};
+        if(row.kind!=='collaboration'&&time>=shown.at)Object.assign(shown,{at:time,kind:row.kind,text:previewText(row.text),agentId:row.agentId||null,from:row.from||null,to:row.to||null});
+        // An answer to a colleague is not news for the user; its conclusion is.
+        if(row.kind==='reply'&&row.peer!=='question')shown.replyAt=Math.max(shown.replyAt,time);
+        latest.set(owner,shown);
       }
+      summaries.set(file,{version,activity,latest,owners});
       const parsed={version,rows,deliveries,activity,bytes:stat.size};
       activityCache.delete(file);
       activityCache.set(file,parsed);
@@ -126,9 +166,11 @@ export function createServer(config) {
       // every call re-read and re-parsed the whole transcript — a cliff
       // that grew with the file. Cache regardless of size, but bound the
       // total source bytes held (parsed rows inflate memory well beyond
-      // the source size); the newest entry is always kept.
+      // the source size); the newest entry is always kept. One timeline reads
+      // every conversation of its project in order, so an entry cap below that
+      // number would evict each file just before its next use.
       let totalBytes=0;for(const entry of activityCache.values())totalBytes+=entry.bytes;
-      while(activityCache.size>1&&(activityCache.size>16||totalBytes>32*1024*1024)){
+      while(activityCache.size>1&&(activityCache.size>512||totalBytes>48*1024*1024)){
         const oldest=activityCache.keys().next().value;
         totalBytes-=activityCache.get(oldest).bytes;
         activityCache.delete(oldest);
@@ -136,20 +178,21 @@ export function createServer(config) {
       return parsed;
     }catch(error){if(error.code!=='ENOENT')throw error;return {version:'empty',rows:[],deliveries:new Map(),activity:new Map()};}
   }
+  const groupFor=(c,owner)=>typeof owner==='string'&&owner.startsWith('group:')?groupById(c,owner.slice(6)):null;
   function agentTimeline(p,c,chat,requestedAgent,before,known){
     const members=roster(c),lead=leadAgent(p,members,coordinatorProfile(c));
-    if(requestedAgent&&requestedAgent!==legacyAgent&&!members.some(a=>a.id===requestedAgent))throw failure('找不到這位專案代理。',404);
+    if(requestedAgent&&requestedAgent!==legacyAgent&&!members.some(a=>a.id===requestedAgent)&&!groupFor(c,requestedAgent))throw failure('找不到這位專案代理。',404);
     const agent=requestedAgent||lead;
     const sources=p.chats.map((entry,order)=>{
       const scope=entry.id===chat?c:ctx(p.folder,null,undefined,entry.id==='legacy'?null:entry.id);
-      return {entry,order,log:transcript(scope)};
-    });
+      return {entry,order,scope,log:transcriptSummary(scope)};
+    }).filter(s=>s.log.owners.has(agent));
     const revision=createHash('sha256').update(JSON.stringify([agent,sources.map(s=>[s.entry.id,s.log.version])])).digest('hex');
     if(!before&&known===revision)return {agent,revision};
-    const records=sources.flatMap(({entry,order,log})=>log.rows.filter(r=>r.owner===agent).map(({row,index,time})=>({
+    const records=sources.flatMap(({entry,order,scope})=>{const log=transcript(scope);return log.rows.filter(r=>r.owner===agent).map(({row,index,time})=>({
       key:entry.id+':'+index,chat:entry.id,order,index,time:Number.isFinite(time)?time:Number(entry.createdAt)||0,
       row,delivery:log.deliveries.get(row.messageId)||row.delivery
-    })));
+    }));});
     records.sort((a,b)=>a.time-b.time||a.order-b.order||a.index-b.index);
     const end=before?records.findIndex(r=>r.key===before):records.length;
     if(end<0)throw failure('訊息清單已更新，請重新整理後再試。',409);
@@ -157,26 +200,50 @@ export function createServer(config) {
     return {agent,revision,before:start>0?page[0].key:null,messages:page.map(r=>({...r.row,delivery:r.delivery,
       sourceChat:r.chat,timelineId:r.key,timelineAt:r.time,timelineOrder:r.order,timelineIndex:r.index}))};
   }
-  function recentConversation(p,requestedAgent){
-    const fallback=p.chats.at(-1);
-    try{
-      const base=ctx(p.folder,null),members=roster(base),profile=coordinatorProfile(base);
-      const lead=leadAgent(p,members,profile);
-      const agent=members.some(a=>a.id===requestedAgent)?requestedAgent:lead;
-      let latestAgent=null,latestLead=null,latestAny=null;
-      for(const chat of p.chats){
-        const scope=chat.id==='legacy'?base:ctx(p.folder,null,undefined,chat.id);
-        for(const [owner,{time}] of transcript(scope).activity){
-          const entry={chat,time};
-          if(!latestAny||time>=latestAny.time)latestAny=entry;
-          if(owner===lead&&(!latestLead||time>=latestLead.time))latestLead=entry;
-          if(owner===agent&&(!latestAgent||time>=latestAgent.time))latestAgent=entry;
-        }
+  // The conversation each member was last active in. Opening a member goes there.
+  function conversationHomes(p){
+    const base=ctx(p.folder,null),lead=leadAgent(p,roster(base),coordinatorProfile(base)),newest=new Map();let latestAny=null;
+    for(const chat of p.chats){
+      const scope=chat.id==='legacy'?base:ctx(p.folder,null,undefined,chat.id);
+      for(const [owner,{time}] of transcriptSummary(scope).activity){
+        if(!latestAny||time>=latestAny.time)latestAny={chat,time};
+        if(!newest.has(owner)||time>=newest.get(owner).time)newest.set(owner,{chat,time});
       }
-      return (latestAgent||latestLead||latestAny)?.chat||fallback;
-    }catch{
-      return fallback;
     }
+    return owner=>{
+      // A group lives in the conversation it was created in.
+      const group=groupFor(base,owner);
+      if(group)return p.chats.find(chat=>chat.id===group.chat)||p.chats.at(-1);
+      return (newest.get(owner)||newest.get(lead)||latestAny)?.chat||p.chats.at(-1);
+    };
+  }
+  function recentConversation(p,requestedAgent){
+    try{return conversationHomes(p)(requestedAgent);}catch{return p.chats.at(-1);}
+  }
+  // What the user has already looked at. History from before this file existed
+  // counts as read, so an update never lights up every conversation at once.
+  const readFile=path.join(home,'web','read-state.json');
+  function readState(){
+    let saved=null;try{saved=read(readFile);}catch{}
+    if(Number.isFinite(saved?.since)&&saved.seen&&typeof saved.seen==='object')return saved;
+    const fresh={since:Date.now(),seen:{}};
+    try{write(readFile,fresh);}catch{}
+    return fresh;
+  }
+  function previews(p,owners,marks){
+    const latest=new Map(),base=ctx(p.folder,null),seen=marks.seen[p.id]||{};
+    for(const chat of p.chats){
+      const scope=chat.id==='legacy'?base:ctx(p.folder,null,undefined,chat.id);
+      for(const [owner,line] of transcriptSummary(scope).latest){
+        const known=latest.get(owner);
+        latest.set(owner,{...(known&&known.at>line.at?known:line),replyAt:Math.max(known?.replyAt||0,line.replyAt)});
+      }
+    }
+    return Object.fromEntries(owners.flatMap(owner=>{
+      const line=latest.get(owner);if(!line)return[];
+      const {replyAt,...shown}=line;
+      return[[owner,{...shown,unread:replyAt>Math.max(marks.since,seen[owner]||0)}]];
+    }));
   }
   const choose=(project,chat,latest=false,agent=null)=>{
     const list=projects(),saved=read(activeFile),handoff=read(path.join(home,'team-chat.json'));
@@ -241,37 +308,44 @@ export function createServer(config) {
     }));
   }
   const observeWorkers=createWorkerObserver(core,scope=>transcript(scope).rows.map(r=>r.row));
+  // A link to a removed member or group opens the project instead of failing.
+  const knownOwner=(c,owner)=>owner===legacyAgent||roster(c).some(a=>a.id===owner)||groupFor(c,owner)?owner:null;
+  const lostTerminals=new Set();
   const state=async url=>{
     const accountQuotas=config.headless?readQuotas(home).filter(q=>!Object.hasOwn(quotaClis,q.provider)||quotaClis[q.provider]):[];
-    const list=projects();const summary=list.map(p=>{
-      let profile={name:'領頭羊'},agents=[],available=true,sidebar=null,lastModels={},preferredModel=null;
+    const list=projects(),marks=readState();const summary=list.map(p=>{
+      let profile={name:'領頭羊'},agents=[],available=true,sidebar=null,lastModels={},preferredModel=null,groups=[],lines={},homes={};
       try{
         const lastChat=p.chats.at(-1)?.id;
         const c=ctx(p.folder,null),last=lastChat&&lastChat!=='legacy'?ctx(p.folder,null,undefined,lastChat):c;
         profile=coordinatorProfile(c);agents=roster(c);sidebar=sidebarState(c,!!p.agentWorkspace);
         lastModels=previousModels(p,agents,profile.provider||'claude');
-        preferredModel=selectedModel(last);
+        preferredModel=selectedModel(last);groups=publicGroups(c);
+        const owners=[...agents.map(a=>a.id),legacyAgent,...groups.map(g=>groupOwner(g.id))],homeOf=conversationHomes(p);
+        lines=previews(p,owners,marks);homes=Object.fromEntries(owners.map(owner=>[owner,homeOf(owner)?.id||null]));
       }catch{available=false;}
       return {id:p.id,name:p.name,category:p.category,coordinatorName:profile.name,coordinatorProvider:profile.provider||'claude',
         coordinatorPreferredModel:preferredModel,coordinatorAgentId:profile.agentId||null,
-        agentWorkspace:!!p.agentWorkspace||!!profile.agentId,agents,sidebar,lastModels,available,
+        agentWorkspace:!!p.agentWorkspace||!!profile.agentId,agents,sidebar,groups,previews:lines,homes,lastModels,available,
         chats:p.chats.map(c=>({id:c.id,title:c.title,createdAt:c.createdAt,topicFor:c.topicFor}))};
     });
     const plans=list.flatMap(p=>{try{return[{id:p.id,candidates:workerCandidates(p,(folder,chat=null)=>ctx(folder,null,undefined,chat))}];}catch{return[];}});
-    if(plans.some(p=>p.candidates.length))for(const observed of await observeWorkers(plans)){const project=summary.find(p=>p.id===observed.id);if(project)project.temporaryWorkers=observed.workers;}
+    // Terminal lookups spawn a process each. Let these run beside the ones below.
+    const observing=plans.some(p=>p.candidates.length)?observeWorkers(plans):Promise.resolve([]);observing.catch(()=>{});
+    const addWorkers=async()=>{for(const observed of await observing){const project=summary.find(p=>p.id===observed.id);if(project)project.temporaryWorkers=observed.workers;}};
     if(!list.length)return {...release,accountQuotas,projects:summary,agents:[],messages:[],terminals:[],csrfToken:csrf,host:os.hostname(),appOpen:config.headless?serviceAlive(home):false,backendMode:config.headless?'background':'desktop',drive:storageStatus(config)};
     const choice=choose(url.searchParams.get('project'),url.searchParams.get('chat'),
       url.searchParams.get('latest')==='1',url.searchParams.get('agent'));
     const picked=summary.find(p=>p.id===choice.p.id);
-    if(picked&&!picked.available)return{...release,accountQuotas,projects:summary,project:picked.id,chat:choice.chat,agents:[],messages:[],terminals:[],projectAvailable:false,coreError:'專案儲存位置未就緒，請檢查主機 Drive 登入或資料夾。',appOpen:config.headless?serviceAlive(home):false,backendMode:config.headless?'background':'desktop',drive:{...storageStatus(config),archive:archiveStatus(c)},csrfToken:csrf,host:os.hostname()};
+    if(picked&&!picked.available){await addWorkers();return{...release,accountQuotas,projects:summary,project:picked.id,chat:choice.chat,agents:[],messages:[],terminals:[],projectAvailable:false,coreError:'專案儲存位置未就緒，請檢查主機 Drive 登入或資料夾。',appOpen:config.headless?serviceAlive(home):false,backendMode:config.headless?'background':'desktop',drive:storageStatus(config),csrfToken:csrf,host:os.hostname()};}
     const {p,chat,c}=selection(choice.p.id,choice.chat);
-    const timeline=url.searchParams.get('timeline')==='1'?agentTimeline(p,c,chat,url.searchParams.get('agent'),null,url.searchParams.get('timelineRevision')):null;
+    const timeline=url.searchParams.get('timeline')==='1'?agentTimeline(p,c,chat,knownOwner(c,url.searchParams.get('agent')),null,url.searchParams.get('timelineRevision')):null;
     if(!timeline)for(const entry of picked.chats){
       const scope=entry.id===chat?c:ctx(p.folder,null,undefined,entry.id==='legacy'?null:entry.id);
-      entry.topics=Object.fromEntries(transcript(scope).activity);
+      entry.topics=Object.fromEntries(transcriptSummary(scope).activity);
     }
     const control=read(path.join(c.teamDir,'control.json'));
-    let messages=[],messagesRevision='empty';try{const messageFile=path.join(c.teamDir,'messages.jsonl');const st=fs.statSync(messageFile);messagesRevision=st.size+':'+st.mtimeMs;messages=tailLines(messageFile,300).flatMap(x=>{try{return[JSON.parse(x)];}catch{return[];}});}catch(e){if(e.code!=='ENOENT')throw e;}
+    let messages=[],messagesRevision='empty';try{const messageFile=path.join(c.teamDir,'messages.jsonl');const st=fs.statSync(messageFile);messagesRevision=st.size+':'+st.mtimeMs;messages=tailLines(messageFile,300).flatMap(x=>{try{const row=JSON.parse(x);return row.group?[]:[row];}catch{return[];}});}catch(e){if(e.code!=='ENOENT')throw e;}
     let terminals=[],coreError=null,coordinatorMissing=false;
     if(control?.terminal && /^t[a-z0-9]+$/.test(control.terminal)){
       try{
@@ -282,7 +356,12 @@ export function createServer(config) {
       }catch(error){if(missingTerminal(error))coordinatorMissing=!terminals.some(t=>t.address===control.terminal);else coreError='目前無法取得代理終端狀態。';}
     }
     const direct=read(path.join(c.teamDir,'direct-bindings.json'),{});
-    for(const [id,binding]of Object.entries(direct))try{const t=await core(['get',id]);if(binding.chat===chat&&(binding.legacyOwner?verifiedLegacyWorker(c,id,t,binding.agentId):t.cwd===c.cwd&&!t.parent&&t.labels?.['team.direct']==='true'&&t.labels?.['team.agent']===binding.agentId&&t.labels?.['team.chat']===chat)&&!terminals.some(row=>row.address===id))terminals.push(t);}catch{}
+    const bound=await Promise.all(Object.entries(direct).filter(([id,b])=>b.chat===chat&&!(b.retired&&lostTerminals.has(id))).map(async([id,binding])=>{
+      try{return[id,binding,await core(['get',id])];}
+      catch(error){if(binding.retired&&missingTerminal(error))lostTerminals.add(id);return null;}
+    }));
+    await addWorkers();
+    for(const entry of bound)if(entry)try{const [id,binding,t]=entry;if((binding.legacyOwner?verifiedLegacyWorker(c,id,t,binding.agentId):t.cwd===c.cwd&&!t.parent&&t.labels?.['team.direct']==='true'&&t.labels?.['team.agent']===binding.agentId&&t.labels?.['team.chat']===chat)&&!terminals.some(row=>row.address===id))terminals.push(t);}catch{}
     let appOpen=false;const service=read(path.join(home,'service-status.json'));if(config.headless){appOpen=serviceAlive(home);}else{try{await fs.promises.stat(path.join(home,'herdr-app.sock'));appOpen=true;}catch{}}
     const directQueue=path.join(c.teamDir,'direct-queue'),pendingAgents=fs.existsSync(directQueue)?[...new Set(fs.readdirSync(directQueue).filter(n=>/^[a-f0-9-]+\.json$/.test(n)).map(n=>read(path.join(directQueue,n))?.agentId).filter(Boolean))]:[];
     const owner=terminals.find(t=>t.address===control?.terminal),stoppedAgents=roster(c).filter(a=>{const t=terminals.filter(t=>t.labels?.['team.direct']==='true'&&t.labels?.['team.agent']===a.id).at(-1),b=t&&direct[t.address];return t?.state==='finished'&&b&&!b.retired&&!b.retryRequested&&!b.delivered&&!b.captureHash;}).map(a=>a.id);
@@ -344,7 +423,7 @@ export function createServer(config) {
       write(modelFile(p),current);
     }catch{}
     const coordinatorView=terminalViews.find(t=>t.address===owner?.address);
-    return {...release,skillRequests:p.chats.flatMap(entry=>{const scope=entry.id===chat?c:ctx(p.folder,null,undefined,entry.id==='legacy'?null:entry.id);return skillRequests(scope).map(r=>({...r,chat:entry.id}));}),accountQuotas,projects:summary,project:p.id,chat,agents:roster(c),sidebar:sidebarState(c,!!p.agentWorkspace),rosterRevision:rosterRevision(c),agentWorkspace:!!p.agentWorkspace||!!profile.agentId,coordinatorAgentId:profile.agentId||null,coordinatorName:profile.name,coordinatorProvider:profile.provider||(control?.role==='codex'?'codex':'claude'),agentCreationEnabled:c.privateState,registrationPendingAgents:pendingRegistrations(c).map(r=>r.agentId),coordinatorPreferredModel:selectedModel(c),coordinatorModel:coordinatorView?.model||null,pendingAgents,stoppedAgents,coordinatorReady:!!owner?.status?.app,coordinatorParked,startupUncertain:!!control?.launchPending||control?.phase==='startup_uncertain',startupStopped:coordinatorMissing||(owner?.state==='finished'&&!owner?.status?.app),checklist:taskList,collaborations:jobs.map(j=>publicJob(j,direct,chat)),projectCollaborations,messages,messagesRevision,usage:conversationUsage(messages,providerUsageRecords(c)),projectMemory:projectMemory(c),taskControls:chatTaskControls(c,messages,terminals,direct),control:control?{terminal:control.terminal,role:control.role,phase:control.phase}:null,
+    return {...release,skillRequests:p.chats.flatMap(entry=>{const scope=entry.id===chat?c:ctx(p.folder,null,undefined,entry.id==='legacy'?null:entry.id);return skillRequests(scope).map(r=>({...r,chat:entry.id}));}),accountQuotas,projects:summary,project:p.id,chat,agents:roster(c),sidebar:sidebarState(c,!!p.agentWorkspace),groups:picked.groups,rosterRevision:rosterRevision(c),agentWorkspace:!!p.agentWorkspace||!!profile.agentId,coordinatorAgentId:profile.agentId||null,coordinatorName:profile.name,coordinatorProvider:profile.provider||(control?.role==='codex'?'codex':'claude'),agentCreationEnabled:c.privateState,registrationPendingAgents:pendingRegistrations(c).map(r=>r.agentId),coordinatorPreferredModel:selectedModel(c),coordinatorModel:coordinatorView?.model||null,pendingAgents,stoppedAgents,coordinatorReady:!!owner?.status?.app,coordinatorParked,startupUncertain:!!control?.launchPending||control?.phase==='startup_uncertain',startupStopped:coordinatorMissing||(owner?.state==='finished'&&!owner?.status?.app),checklist:taskList,collaborations:jobs.map(j=>publicJob(j,direct,chat)),projectCollaborations,messages,messagesRevision,usage:conversationUsage(messages,providerUsageRecords(c)),projectMemory:projectMemory(c),taskControls:chatTaskControls(c,messages,terminals,direct),control:control?{terminal:control.terminal,role:control.role,phase:control.phase}:null,
       terminals:terminalViews,coreError,appOpen,backendMode:config.headless?'background':'desktop',drive:{...storageStatus(config),archive:archiveStatus(c)},csrfToken:csrf,host:os.hostname(),...(timeline?{timeline}:{})};
   };
   const contentTypes={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.webmanifest':'application/manifest+json'};
@@ -356,11 +435,16 @@ export function createServer(config) {
   // platforms, but the backup stays at 1s on macOS where watch gaps are a
   // known issue, and relaxes to 5s on Linux where inotify is reliable.
   const updateStamps=new Map();
+  const otherScopes=p=>projects().filter(other=>other.id!==p.id).flatMap(other=>{
+    try{return[{entry:other,scope:ctx(fs.realpathSync(other.folder),null)}];}catch{return[];}
+  });
   function updateStamp(c,p){
+    const quiet=otherScopes(p).flatMap(({entry,scope})=>[path.join(scope.teamBase,'groups.json'),
+      ...entry.chats.slice(-12).map(chat=>path.join(chat.id==='legacy'?scope.teamBase:path.join(scope.teamBase,'conversations',chat.id),'messages.jsonl'))]);
     const dirs=p.chats.map(entry=>entry.id==='legacy'?c.teamBase:path.join(c.teamBase,'conversations',entry.id));
     const files=[path.join(home,'web/projects.json'),path.join(home,'service-status.json'),c.teamBase,path.join(c.teamBase,'conversations'),
-      ...['roster.json','coordinator.json','sidebar.json','checklist.json','project-memory.json'].map(n=>path.join(c.teamBase,n)),
-      ...dirs.flatMap(dir=>[dir,...['messages.jsonl','collaborations.json','agent-registrations.json','direct-bindings.json','control.json','model.json','skill-requests.json','direct-queue'].map(n=>path.join(dir,n))])];
+      ...['roster.json','coordinator.json','sidebar.json','checklist.json','project-memory.json','groups.json'].map(n=>path.join(c.teamBase,n)),
+      ...dirs.flatMap(dir=>[dir,...['messages.jsonl','collaborations.json','agent-registrations.json','direct-bindings.json','control.json','model.json','skill-requests.json','direct-queue'].map(n=>path.join(dir,n))]),...quiet];
     const key=JSON.stringify(files),now=Date.now(),cached=updateStamps.get(key);
     if(cached&&now-cached.at<800)return cached.value;
     const value=files.map(file=>{try{const st=fs.statSync(file,{bigint:true});return [st.ino,st.size,st.mtimeNs,st.ctimeNs].join(':');}catch(error){return error.code;}}).join('|');
@@ -386,7 +470,12 @@ export function createServer(config) {
       // A newly created state directory can arrive before its recursive file events.
       if(file===c.teamBase||c.teamBase.startsWith(file+path.sep)||file.startsWith(c.teamBase+path.sep)&&/\.(jsonl?|sent|cancelled|stopped)$/.test(String(name)))changed();
     });
-    watch(path.join(home,'web'),{},(_event,name)=>{if(name&&String(name).endsWith('.json'))changed();});
+    // Other projects only matter here for their last line and unread mark.
+    for(const {scope} of otherScopes(p).slice(0,24)){
+      if(!fs.existsSync(scope.teamBase))continue;
+      watch(scope.teamBase,{recursive:true},(_event,name)=>{if(/(?:^|[\\/])(?:messages\.jsonl|groups\.json)$/.test(String(name)))changed();});
+    }
+    watch(path.join(home,'web'),{},(_event,name)=>{if(name&&String(name).endsWith('.json')&&name!=='selection.json')changed();});
     watch(home,{},(_event,name)=>{
       if(String(name)!=='service-status.json')return;
       try{const service=read(path.join(home,'service-status.json'),{}),key=JSON.stringify([service.pid,service.stopped,service.results]);if(key!==lastService){lastService=key;changed();}}catch{}
@@ -400,7 +489,7 @@ export function createServer(config) {
   const server=http.createServer(async(req,res)=>{
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');
     res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
-    const json=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value));if(req.method==='POST'&&status<300)for(const stop of streams)stop.changed();};
+    const json=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value));if(req.method==='POST'&&status<300&&!req.url.endsWith('/api/select'))for(const stop of streams)stop.changed();};
     try {
       const url=new URL(req.url,'http://localhost'),route=url.pathname.replace(/^\/herdr(?=\/|$)/,'')||'/';
       if(route==='/health'&&req.method==='GET'){json(200,{ok:true});return;}
@@ -421,6 +510,13 @@ export function createServer(config) {
         if(known&&current.messagesRevision===known&&current.project===url.searchParams.get('project')&&
           current.chat===url.searchParams.get('chat'))delete current.messages;
         json(200,current);return;
+      }
+      if(req.method==='GET'&&route==='/api/timeline'){
+        // Files only: opening a conversation never waits for a terminal.
+        const {project,agent,chat:requested,timelineRevision}=Object.fromEntries(url.searchParams);
+        if(!project)throw failure('缺少專案。');
+        const choice=choose(project,requested,true,agent),{p,chat,c}=selection(choice.p.id,choice.chat);
+        json(200,{project:p.id,chat,timeline:agentTimeline(p,c,chat,knownOwner(c,agent),null,timelineRevision)});return;
       }
       if(req.method==='GET'&&route==='/api/history'){
         const {project,chat,agent,before}=Object.fromEntries(url.searchParams);
@@ -487,12 +583,12 @@ export function createServer(config) {
           if(!data.project||!data.chat||!/^t[a-z0-9]+$/.test(data.terminal||''))throw failure('請指定工作代理的原專案與對話。');
           const t=await core(['get',data.terminal]);json(200,adoptWorkerChat(c,t));return;
         }
-        if(route==='/api/skill-decision'){if(!data.project||!data.chat)throw failure('請指定 Skill 請求所在對話。');json(200,decideSkillRequest(c,data));return;}
+        if(route==='/api/skill-decision'){if(!data.project||!data.chat)throw failure('請指定 Skill 請求所在對話。');json(200,await whenUnlocked(c,c=>decideSkillRequest(c,data)));return;}
         if(route==='/api/project-memory'){json(200,saveProjectMemory(c,data));return;}
         if(route==='/api/task-action'){
           if(!data.project||!data.chat)throw failure('請指定任務所在的專案與對話。');
           const run=(_command,args)=>config.core?config.core(args):JSON.parse(execFileSync(path.join(os.homedir(),'.local/bin/hc'),args,{encoding:'utf8',timeout:4000,maxBuffer:1024*1024}));
-          const result=actOnChatTask({...c,run},data);
+          const result=await whenUnlocked({...c,run},c=>actOnChatTask(c,data));
           lastMessages.delete(p.id+':'+chat+':'+data.id);
           json(200,result);return;
         }
@@ -530,6 +626,21 @@ export function createServer(config) {
         }
         if(route==='/api/retry-agent'){json(200,retryDirect(c,data.agentId));return;}
         if(route==='/api/retry-start'){json(200,await retryStartup({...c,run:(_cmd,args)=>core(args)}));return;}
+        if(route==='/api/seen'){
+          const owner=knownOwner(c,data.owner);
+          if(!data.project||!owner||!Number.isFinite(data.at))throw failure('缺少已讀的對話。');
+          const marks=readState(),own=marks.seen[p.id]||={},at=Math.min(data.at,Date.now());
+          if(at>(own[owner]||0)){own[owner]=at;write(readFile,marks);}
+          json(200,{owner,at:own[owner]||0});return;
+        }
+        if(route==='/api/group'){
+          if(!data.project||!data.chat)throw failure('請指定群組所在的專案與對話。');
+          if(data.action==='save')json(200,await whenUnlocked(c,c=>saveGroup(c,data)));
+          else if(data.action==='remove')json(200,await whenUnlocked(c,c=>removeGroup(c,data.id)));
+          else if(data.action==='stop')json(200,await whenUnlocked(c,c=>stopGroup(c,data.id)));
+          else throw failure('不支援的群組操作。');
+          return;
+        }
         if(route==='/api/select'){rememberSelection(p,chat);json(200,{project:p.id,chat});return;}
         if(route==='/api/appoint'){json(200,appointAgent(c,data.agentId));return;}
         if(route==='/api/coordinator'){json(200,setCoordinatorName(c,data.name,data.provider));return;}
@@ -540,13 +651,18 @@ export function createServer(config) {
           
           const key=p.id+':'+chat+':'+data.id;
           if(lastMessages.has(key)){json(200,lastMessages.get(key));return;}
+          if(data.groupId!==undefined){
+            const text=await messageWithAttachments(c,data.id,data.text,data.attachments);
+            const result=await whenUnlocked(c,c=>postToGroup(c,{id:data.groupId,text,messageId:data.id}));
+            rememberSelection(p,chat);json(200,{...result,status:'queued'});return;
+          }
           // Queue through the existing runtime. This endpoint cannot invoke arbitrary CLI commands.
           const mentioned=roster(c).flatMap(a=>[a.id,a.name].map(alias=>({a,prefix:'@'+alias}))).sort((a,b)=>b.prefix.length-a.prefix.length).find(x=>data.text.startsWith(x.prefix)&&/^[\s：:，,]/.test(data.text.slice(x.prefix.length,x.prefix.length+1)));
           const recipient=mentioned?.a.id||data.agentId;
           const allowAgentCreation=data.allowAgentCreation??canCreateAgent(c,recipient||null);
           const body=mentioned?data.text.slice(mentioned.prefix.length).replace(/^[\s：:，,]+/,''):data.text;
           const text=await messageWithAttachments(c,data.id,body,data.attachments);
-          const result=recipient?enqueueDirect(c,recipient,text,data.id,allowAgentCreation):enqueueChat(c,text,data.id,allowAgentCreation);rememberSelection(p,chat);lastMessages.set(key,result);
+          const result=await whenUnlocked(c,c=>recipient?enqueueDirect(c,recipient,text,data.id,allowAgentCreation):enqueueChat(c,text,data.id,allowAgentCreation));rememberSelection(p,chat);lastMessages.set(key,result);
           if(lastMessages.size>1000)lastMessages.delete(lastMessages.keys().next().value);
           json(200,result);return;
         }
@@ -569,7 +685,7 @@ export function createServer(config) {
         }
         throw failure('找不到操作。',404);
       }
-      if(req.method==='GET'&&['/','/index.html','/style.css','/app.js','/client.mjs','/format.mjs','/viewport.mjs','/activity.mjs','/message-list.mjs','/tasks.mjs','/sheep.svg','/shepherd.svg','/manifest.webmanifest','/sw.js','/app-icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png'].includes(route)){
+      if(req.method==='GET'&&['/','/index.html','/style.css','/app.js','/client.mjs','/format.mjs','/viewport.mjs','/activity.mjs','/message-list.mjs','/tasks.mjs','/blob.mjs','/outbox.mjs','/sheep.svg','/shepherd.svg','/manifest.webmanifest','/sw.js','/app-icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png'].includes(route)){
         if(url.pathname==='/herdr'){res.writeHead(302,{Location:'/herdr/'});res.end();return;}
         const name=route==='/'?'index.html':route.slice(1);res.writeHead(200,{'Content-Type':contentTypes[path.extname(name)]});res.end(readStatic(path.join(root,name)));return;
       }

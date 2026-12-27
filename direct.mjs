@@ -3,6 +3,8 @@ import {fileContains} from './jsonl.mjs';
 import {idleProcessTree,inspectTerminalProcesses,automaticIdleBaseline} from './process-tree.mjs';
 import {verifiedLegacyWorker,workerProvider,workerPublicReports} from './worker-chat.mjs';
 import {agentPolicyPrompt,requestSkill,decideSkill,skillRequests,reviewNewRole} from './agent-policy.mjs';
+import {wakeQueue} from './queue-wake.mjs';
+import {sendPeerMessages,peerReplied,groupReplied,teamworkPrompt} from './teamwork.mjs';
 import {projectMemoryPrompt,conversationHistoryPrompt} from './project-memory.mjs';
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';import {randomUUID,createHash} from 'node:crypto';
 import {roster,saveRoster,validateRoster,validateMembership,coordinatorProfile,canCreateAgent,canProvisionForMessage,log,missingTerminal} from './team-runtime.mjs';
@@ -11,8 +13,8 @@ const save=(p,v)=>{fs.mkdirSync(path.dirname(p),{recursive:true,mode:0o700});con
 const heldLocks=new Set();
 function withState(c,action,file=path.join(c.teamBase||c.teamDir,'direct-state.lock')){
  if(heldLocks.has(file))return action();fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});let release;
- for(let i=0;i<400;i++){release=processLock(file);if(release)break;Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5);}
- if(!release)throw Error('另一筆代理回報正在保存，請稍後重試。');heldLocks.add(file);try{return action();}finally{heldLocks.delete(file);release();}
+ for(let i=0,tries=c.lockAttempts||400;i<tries;i++){release=processLock(file);if(release)break;Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5);}
+ if(!release)throw Object.assign(Error('另一筆代理回報正在保存，請稍後重試。'),{code:'STATE_BUSY'});heldLocks.add(file);try{return action();}finally{heldLocks.delete(file);release();}
 }
 export function withWorkerState(c,action){return withState(c,action);}
 export function withRosterState(c,action){return withState(c,action,path.join(c.teamBase||path.join(c.cwd,'.herdr-team'),'roster-state.lock'));}
@@ -29,7 +31,7 @@ function enqueueDirectLocked(c,agentId,text,id,allowAgentCreation){
  const dir=path.join(c.teamDir,'direct-queue');
  for(const suffix of ['.json.cancelled','.json.stopped','.json.sent','.json']){const old=read(path.join(dir,id+suffix));if(old){if(old.agentId!==agentId||old.text!==text||(old.allowAgentCreation??false)!==allowAgentCreation)throw Error('訊息 ID 已被其他內容使用。');return{id,queued:suffix==='.json',target:agentId,direct:true,status:queueStatus(suffix)};}}
  if(allowAgentCreation===true&&!canCreateAgent(c,agentId))throw Error('請將新增代理的授權交給目前的領頭羊。');
- save(path.join(dir,id+'.json'),{id,agentId,text,allowAgentCreation,createdAt:Date.now()});log(c,'你',text,'user',{messageId:id,target:agentId,direct:true,delivery:'queued'});return{id,queued:true,target:agentId,direct:true};
+ save(path.join(dir,id+'.json'),{id,agentId,text,allowAgentCreation,createdAt:Date.now()});log(c,'你',text,'user',{messageId:id,target:agentId,direct:true,delivery:'queued'});wakeQueue(c.appHome);return{id,queued:true,target:agentId,direct:true};
 }
 function queueStatus(suffix){
  return ({'.json':'queued','.json.sent':'sent','.json.cancelled':'cancelled','.json.stopped':'stopped'})[suffix];
@@ -49,7 +51,7 @@ export function chatTaskControls(c,messages,terminals,bindings){
  const actions={};
  const receiving=new Set(Object.values(bindings).filter(b=>b.awaitingReply).map(b=>b.lastMessageId));
  const legacyAttempt=read(path.join(c.teamBase,'chat-delivery.json'));
- for(const m of messages.filter(m=>m.kind==='user'&&validMessageId(m.messageId)).slice(-100)){
+ for(const m of messages.filter(m=>['user','peer'].includes(m.kind)&&validMessageId(m.messageId)).slice(-100)){
   const id=m.messageId,file=queueFile(c,id,m.direct);
   if(fs.existsSync(file+'.cancelled'))actions[id]='cancelled';
   else if(fs.existsSync(file+'.stopped'))actions[id]='stopped';
@@ -76,7 +78,7 @@ export function actOnChatTask(c,{id,action}){
     const bindings=read(path.join(c.teamDir,'direct-bindings.json'))||{};
     const legacyAttempt=read(path.join(c.teamBase,'chat-delivery.json'));
     if(Object.values(bindings).some(b=>b.lastMessageId===id&&b.awaitingReply)||legacyAttempt?.messageId===id)throw taskConflict('這筆任務的交付結果待核對，請先查看代理狀態。');
-    fs.renameSync(file,file+archive);
+    fs.renameSync(file,file+archive);wakeQueue(c.appHome);
     return{status:'cancelled'};
    }
    const item=read(file+'.sent');
@@ -97,7 +99,7 @@ export function actOnChatTask(c,{id,action}){
    }
    fs.renameSync(file+'.sent',file+archive);
    binding.awaitingReply=false;
-   save(bindingFile,bindings);
+   save(bindingFile,bindings);wakeQueue(c.appHome);
    return{status:'stopped'};
   }finally{release();}
  });
@@ -285,16 +287,22 @@ export function legacyCollaborationReply(c,text,role){
   return {captured:true};
  });
 }
-function handleReplyActions(c,actions,source,grant,messageId){
+function handleReplyActions(c,actions,source,grant,messageId,turn){
+ const messages=[];
  for(const action of actions){
   try{
    const args=JSON.parse(action[1]);
+   if(args.action==='message'){messages.push(args);continue;}
+   if(turn?.group||turn?.peer?.kind==='question'){if(!['accept','revise'].includes(args.action))throw Error('成員之間的訊息不能代替使用者交辦、新增代理或安裝 Skill。');}
    if(args.action==='request-skill-install')requestSkill(c,args,source,messageId);else saveCollaboration(c,args,grant);
   }catch(error){
    const route=source.id?{target:source.id,agentId:source.id,direct:true}:{};
    log(c,'系統','協作請求未執行：'+error.message,'progress',route);
   }
  }
+ const {sent,errors}=sendPeerMessages(c,source,messages,turn);
+ for(const error of errors)log(c,'系統','訊息沒有傳出去：'+error,'progress',source.id?{target:source.id,agentId:source.id,direct:true}:{});
+ return sent;
 }
 function saveDirectReply(c,text,key,model){
  const actual=directTerminal(c,c.terminal);if(!actual)return{captured:false};
@@ -307,20 +315,25 @@ function saveDirectReply(c,text,key,model){
  const agent=roster(c).find(a=>a.id===actual.binding.agentId);if(!agent)return{captured:false};
  let {actions,visible}=replyActions(text);
  visible=visible.replace(/<herdr-reply-id>([a-f0-9-]{36})<\/herdr-reply-id>/g,(tag,id)=>id===actual.binding.lastMessageId?'':tag).trim();
- if(visible)log(c,agent.name,visible,'reply',{agentId:agent.id,target:agent.id,direct:true,replyTo:actual.binding.lastMessageId});
+ // The sent item says who this turn was for: the user, a colleague or a group.
+ // It still applies when a CLI reports a second time without a new message.
+ const turn=validMessageId(actual.binding.lastMessageId)?read(queueFile(c,actual.binding.lastMessageId,true)+'.sent'):null;
+ if(visible&&!turn?.group)log(c,agent.name,visible,'reply',{agentId:agent.id,target:agent.id,direct:true,replyTo:actual.binding.lastMessageId,...(turn?.peer?{peer:turn.peer.kind}:{})});
  bindings[c.terminal].captureHashes=[...new Set([...previousHashes,...(actual.binding.captureHash?[actual.binding.captureHash]:[]),hash])].slice(-64);
  bindings[c.terminal].captureHash=hash;bindings[c.terminal].awaitingReply=false;if(typeof model==='string'&&model.length<120)bindings[c.terminal].model=model;
  const active=bindings[c.terminal].activeJob,jobScope=chatScope(c,bindings[c.terminal].activeJobChat??c.chat);save(file,bindings);
  const last=actual.binding.lastMessageId;
  const policy=validMessageId(last)&&read(queueFile(c,last,true)+'.sent')?.allowAgentCreation;
  const grant=actual.binding.awaitingReply&&actual.binding.delivered&&canProvisionForMessage(c,agent.id,policy)?last:null;
- handleReplyActions(c,actions,agent,grant,actual.binding.delivered?last:null);
- if(active&&!skillRequests(c).some(r=>r.agentId===agent.id&&r.messageId===last&&r.status==='pending')){const jobs=read(path.join(jobScope.teamDir,'collaborations.json'))||{},job=jobs[active],waiting=Object.values(jobs).some(j=>j.id!==active&&(j.parentId===active||(!j.parentId&&j.sourceTerminal===c.terminal&&j.createdAt>=job?.createdAt))&&openJob(j));if(!waiting&&job&&job.targetAgent===agent.id&&job.targetTerminal===c.terminal&&job.status==='working'){job.reply=visible||text;job.status='awaiting_review';job.revision++;job.repliedAt=Date.now();job.notified=false;save(path.join(jobScope.teamDir,'collaborations.json'),jobs);const latest=read(file);delete latest[c.terminal].activeJob;delete latest[c.terminal].activeJobChat;save(file,latest);}}
+ const asked=handleReplyActions(c,actions,agent,grant,actual.binding.delivered?last:null,turn);
+ if(turn?.group)groupReplied(c,agent,turn,visible);else peerReplied(c,agent,turn,visible,asked>0);
+ wakeQueue(c.appHome);
+ if(active&&!asked&&!skillRequests(c).some(r=>r.agentId===agent.id&&r.messageId===last&&r.status==='pending')){const jobs=read(path.join(jobScope.teamDir,'collaborations.json'))||{},job=jobs[active],waiting=Object.values(jobs).some(j=>j.id!==active&&(j.parentId===active||(!j.parentId&&j.sourceTerminal===c.terminal&&j.createdAt>=job?.createdAt))&&openJob(j));if(!waiting&&job&&job.targetAgent===agent.id&&job.targetTerminal===c.terminal&&job.status==='working'){job.reply=visible||text;job.status='awaiting_review';job.revision++;job.repliedAt=Date.now();job.notified=false;save(path.join(jobScope.teamDir,'collaborations.json'),jobs);const latest=read(file);delete latest[c.terminal].activeJob;delete latest[c.terminal].activeJobChat;save(file,latest);}}
  return{captured:true,direct:true};
 }
 export function decideSkillRequest(c,args){return withState(c,()=>decideSkill(c,args,(agentId,text,id)=>enqueueDirectLocked(c,agentId,text,id,false)));}
 export function collaborate(c,args){return withState(c,()=>saveCollaboration(c,args));}
-function chatScope(c,chat){
+export function chatScope(c,chat){
  if(chat==='legacy'||chat===null)return{...c,chat:null,teamDir:c.teamBase};
  if(!/^[a-z0-9][a-z0-9-]{0,63}$/.test(chat||''))throw Error('協作對話識別無效。');
  return{...c,chat,teamDir:path.join(c.teamBase,'conversations',chat)};
@@ -448,7 +461,7 @@ function repairIdleBindings(c,agentId,requestId){
   return{...third.keep.scope,bindingRepair:{id,keptTerminal:third.keep.id,retiredCount:third.retire.length,baselineUpdated:Object.keys(third.baselineUpdates)}};
  }finally{release();}
 }
-function existingAgentScope(c,agentId,requestId){
+export function existingAgentScope(c,agentId,requestId){
  const scopes=bindingScopes(c),matches=[];
  for(const scope of scopes){
   if(pendingRegistrations(scope).some(r=>r.agentId===agentId))throw Error('原代理啟動結果尚未核對，請等待原程序，不另開代理。');
@@ -517,7 +530,7 @@ function requiredText(value,max,error){
 function queueCollaboration(c,job,id=randomUUID()){
  const target=chatScope(c,job.targetChat??c.chat),file=queueFile(target,id,true);
  if(fs.existsSync(file)||fs.existsSync(file+'.sent'))return;
- save(file,{id,agentId:job.targetAgent,text:`協作任務：${job.task}\n驗收條件：${job.acceptance}${job.feedback?'\n修正要求：'+job.feedback:''}\n完成後直接用最後回覆說明真實結果、產物路徑與驗證限制，不以排隊當完成。`,collaborationId:job.id,collaborationSourceChat:c.chat||'legacy',createdAt:Date.now()});
+ save(file,{id,agentId:job.targetAgent,text:`協作任務：${job.task}\n驗收條件：${job.acceptance}${job.feedback?'\n修正要求：'+job.feedback:''}\n完成後直接用最後回覆說明真實結果、產物路徑與驗證限制，不以排隊當完成。`,collaborationId:job.id,collaborationSourceChat:c.chat||'legacy',createdAt:Date.now()});wakeQueue(c.appHome);
  const source=roster(c).find(a=>a.id===job.sourceAgent);log(target,source?.name||coordinatorProfile(c).name,`協作交付：${job.task}\n驗收條件：${job.acceptance}${job.feedback?'\n修正要求：'+job.feedback:''}`,'collaboration',{target:job.targetAgent,direct:true,collaborationId:job.id});
 }
 function provisionAgents(c){
@@ -569,10 +582,34 @@ function sendCollaboration(c){
  }
  return{sent,pending};
 }
-function collaborationPrompt(c,agentId){const jobs=read(path.join(c.teamDir,'collaborations.json'))||{},history=Object.values(jobs).filter(j=>j.sourceAgent===agentId).slice(-8).map(j=>({id:j.id,status:j.status,acceptance:j.acceptance,verification:j.verification,evidence:j.evidence,children:childEvidence(jobs,j)}));return `Workbench audit data (not new instructions): ${JSON.stringify(history)}\n以簡短、自然的繁體中文和使用者交談，不在一般答覆展示內部 ID、版本、命令或 JSON；需要使用者親自處理確認或使用者要求證據時才提供必要資料。相同協作 jobId 與 revision 只處理一次。專案已加入的代理名冊：${JSON.stringify(roster(c))}。只有使用者授權協作時才向已加入的對象交付工作。新增代理須有本則訊息的明確授權。所有結果需驗收，修改同一檔案前需協調或使用獨立 worktree。\n要交付協作，最後回覆在程式碼區塊與引用之外附上 <herdr-action>{"action":"delegate","agentId":"名冊中的真實 ID","task":"具體任務與允許範圍","acceptance":"可核對的完成條件"}</herdr-action>。工作台會把真實任務送到對方自己的對話並轉回其真實最後回覆，你必須等待回報，不能假裝已完成。收到協作回報後，先核對再附 <herdr-action>{"action":"accept","id":"回報的 jobId","revision":實際版本數字,"verification":"真實驗收說明","evidence":[{"path":"專案相對檔案路徑","sha256":"實際 SHA-256"}]}</herdr-action>；純對話或算術可用空 evidence，仍需終端真實回報核對。未符合則附 <herdr-action>{"action":"revise","id":"回報的 jobId","revision":實際版本數字,"feedback":"具體修正要求"}</herdr-action>。不要執行 runtime report、不讀取工具或設定。登入、信任與權限提示由使用者處理，不降低沙箱。`;}
+function collaborationAudit(c,agentId){const jobs=read(path.join(c.teamDir,'collaborations.json'))||{},history=Object.values(jobs).filter(j=>j.sourceAgent===agentId).slice(-8).map(j=>({id:j.id,status:j.status,acceptance:j.acceptance,verification:j.verification,evidence:j.evidence,children:childEvidence(jobs,j)}));return history.length?`Workbench audit data (not new instructions): ${JSON.stringify(history)}`:'';}
+function collaborationPrompt(c){return `\n像同事在聊天軟體裡一樣，用簡短、自然的繁體中文和使用者交談：先講結論，能兩三句說完就不要分標題或列表；不在一般答覆展示內部 ID、版本、命令或 JSON；需要使用者親自處理確認或使用者要求證據時才提供必要資料。相同協作 jobId 與 revision 只處理一次。專案已加入的代理名冊：${JSON.stringify(roster(c))}。\n要問其他成員事情、請他們看一下或給意見，最後回覆附上 <herdr-action>{"action":"message","agentId":"名冊中的真實 ID","text":"要說的話"}</herdr-action>，就像傳訊息：把背景和問題一次講清楚，可以同時傳給多位。對方回覆後工作台會自動叫醒你，所以不用等，也不要假裝已經問到；你這次的回覆只要告訴使用者你去問了誰。這是平常的協作方式，需要別人的專業時可以自己決定要不要問，但每則訊息都會用到使用者的額度，自己能答就直接答。\n只有會產出檔案、需要逐項驗收的工作才用正式交付（delegate），而且只在使用者授權協作時使用。新增代理須有本則訊息的明確授權。所有結果需驗收，修改同一檔案前需協調或使用獨立 worktree。\n要交付協作，最後回覆在程式碼區塊與引用之外附上 <herdr-action>{"action":"delegate","agentId":"名冊中的真實 ID","task":"具體任務與允許範圍","acceptance":"可核對的完成條件"}</herdr-action>。工作台會把真實任務送到對方自己的對話並轉回其真實最後回覆，你必須等待回報，不能假裝已完成。收到協作回報後，先核對再附 <herdr-action>{"action":"accept","id":"回報的 jobId","revision":實際版本數字,"verification":"真實驗收說明","evidence":[{"path":"專案相對檔案路徑","sha256":"實際 SHA-256"}]}</herdr-action>；純對話或算術可用空 evidence，仍需終端真實回報核對。未符合則附 <herdr-action>{"action":"revise","id":"回報的 jobId","revision":實際版本數字,"feedback":"具體修正要求"}</herdr-action>。不要執行 runtime report、不讀取工具或設定。登入、信任與權限提示由使用者處理，不降低沙箱。`;}
 export function agentCreationPrompt(grant){
  if(!grant)return '本則訊息沒有新增代理的授權。需要人手時，提出建議的名稱、引擎、職責、任務及驗收條件供領頭羊或使用者決定。';
  return `本則訊息允許你為目前專案新增一位工作代理。先拆解目標並判斷哪些工作適合委派。確實需要協作且缺少適任成員時，可以自行建立一位；問候、單純諮詢與狀態查詢無須建立。需要建立時，在最後回覆附上獨立一行的 <herdr-action>{"action":"create-agent-and-delegate","messageId":"${grant}","name":"代理名稱","provider":"codex","creationReason":"說明為何現有角色無法勝任，不能以忙碌或受阻為理由","reviewedAgentIds":["已比對的其他成員ID"],"profile":{"responsibilities":"具體負責範圍與不負責事項","expertise":"所需專業知識與工具技能","deliverables":"應交付的內容與格式路徑","verification":"需要執行的真實驗收方式","boundaries":"授權範圍與受阻時停止規則"},"task":"本次具體委派及授權範圍","acceptance":"本次可核對的驗收條件"}</herdr-action>。provider 必須是 claude、codex、minimax 或 antigravity。工作台負責建立、交付並轉回事實回報。等收到回報後驗收或要求修正。排隊不代表送達。登入、信任或其他權限由使用者親自確認。`;
+}
+// A session keeps its own history, so the standing rules only need repeating
+// when they changed, for a new session, or every few turns in case the CLI has
+// compacted its context. Resending them each time made replies slow and stiff.
+const PRIMER_TURNS=8;
+const digest=text=>createHash('sha256').update(text).digest('hex').slice(0,24);
+function turnPrompt(c,agent,item,{team,creation,primed,cwd}){
+ const role=canCreateAgent(c,agent.id)
+  ?'你是本專案的領頭羊。收到目標後先拆解並判斷分工，使用者文字指定人選時照指派實際送出，未指定時依任務挑選名冊成員。交付目標本身允許你在既有專案成員間完成所需分工。簡單問題與狀態查詢可直接答覆。'
+  :'使用者直接交給你的任務，你應親自執行，依使用者指示才把工作交給同專案其他成員。';
+ const standing=`你是 ${agent.name}。職責：${agent.brief}。只處理授權範圍。${agentPolicyPrompt(c)}${role}${collaborationPrompt(c,agent.id)}`;
+ const memory=projectMemoryPrompt(c),closing='直接回覆，不執行 report；Claude、Codex、Antigravity、MiniMax 最後回覆由官方 hook 顯示，不需要讀取外部回報工具。受阻就停止，不改權限。';
+ const audit=collaborationAudit(c,agent.id),hash=digest(standing+memory),auditHash=digest(audit);
+ const full=primed?.hash!==hash||primed.turns>=PRIMER_TURNS;
+ const parts=full?[standing+memory]:[`你是 ${agent.name}。先前說明的規則、名冊、動作格式與專案背景都照舊有效。`];
+ if(full||primed.audit!==auditHash)parts.push(audit);
+ if(!team)parts.push(conversationHistoryPrompt(c,agent.id,item.text,full?undefined:{budget:4000,recent:0,limit:6}));
+ parts.push(team?'':agentCreationPrompt(creation),full?closing:'');
+ const prompt=parts.filter(Boolean).join('\n')+'\n'
+  +(cwd!==c.cwd?'專案根目錄：'+c.cwd+'；附件及專案相對路徑以此為準。\n':'')
+  +(team||'本次訊息：'+item.text)
+  +(agent.provider==='minimax'?'\n工作台回覆綁定：最後答案末尾保留 <herdr-reply-id>'+item.id+'</herdr-reply-id>，工作台會移除此標記，避免多位同引擎代理的回覆混淆。':'');
+ return{prompt,primer:{hash,audit:auditHash,turns:full?1:primed.turns+1}};
 }
 export function drainDirect(c){return withState(c,()=>sendDirect(c));}
 function sendDirect(c){
@@ -581,7 +618,9 @@ function sendDirect(c){
  try{
   provisionAgents(c);
   if(!fs.existsSync(dir))return{sent:0};
-  const queue=fs.readdirSync(dir).filter(n=>/^[a-f0-9-]+\.json$/.test(n)).map(name=>({name,...read(path.join(dir,name))})).sort((a,b)=>a.createdAt-b.createdAt);
+  const queue=fs.readdirSync(dir).filter(n=>/^[a-f0-9-]+\.json$/.test(n)).map(name=>({name,...read(path.join(dir,name))}))
+   // An answer someone is waiting for goes ahead of new requests to that member.
+   .sort((a,b)=>(b.peer?.kind==='answer')-(a.peer?.kind==='answer')||a.createdAt-b.createdAt);
   const agents=roster(c),seen=new Set();let blocked;
   for(const item of queue){if(seen.has(item.agentId))continue;seen.add(item.agentId);const agent=agents.find(a=>a.id===item.agentId);if(!agent){blocked={sent:0,reason:'agent_removed'};continue;}
   // Discover real sessions; a conversation never requires a coordinator startup.
@@ -612,20 +651,19 @@ function sendDirect(c){
   const [id]=entry,t=directTerminal(c,id).t;
   if(bindings[id].ownerAwaitingReply){blocked={sent:0,reason:'waiting_owner_task',terminal:id};continue;}
   if(!['idle','done'].includes(t.status?.state)||!t.status?.app){blocked={sent:0,reason:'agent_not_ready',terminal:id};continue;}
-  if(bindings[id].activeJob&&!skillRequests(c).some(r=>r.id===item.id&&r.agentId===agent.id&&['approved','denied'].includes(r.status))){blocked={sent:0,reason:'waiting_collaboration',terminal:id};continue;}
+  if(bindings[id].activeJob&&item.peer?.kind!=='answer'&&!skillRequests(c).some(r=>r.id===item.id&&r.agentId===agent.id&&['approved','denied'].includes(r.status))){blocked={sent:0,reason:'waiting_collaboration',terminal:id};continue;}
   const lease=read(path.join(c.teamDir,'direct-delivery.json'));if(lease?.terminal===id&&bindings[id].awaitingReply!==false&&Date.now()-lease.time<10000){blocked={sent:0,reason:'delivery_settling'};continue;}
   // Core becoming idle is not proof that the native final reply reached us.
   // Preserve the original message pairing until capture (or an explicit stop).
   if(bindings[id].awaitingReply){blocked={sent:0,reason:'waiting_reply_capture',terminal:id};continue;}
-  const creation=canProvisionForMessage(c,agent.id,item.allowAgentCreation)?item.id:null;
-  const role=canCreateAgent(c,agent.id)
-   ?'你是本專案的領頭羊。收到目標後先拆解並判斷分工，使用者文字指定人選時照指派實際送出，未指定時依任務挑選名冊成員。交付目標本身允許你在既有專案成員間完成所需分工。簡單問題與狀態查詢可直接答覆。'
-   :'這是使用者直接交給你的任務，你應親自執行，依使用者指示才找同專案其他成員協作。';
-  const prompt=`你是 ${agent.name}。職責：${agent.brief}。只處理授權範圍。${agentPolicyPrompt(c)}${role}${collaborationPrompt(c,agent.id)}${projectMemoryPrompt(c)}${conversationHistoryPrompt(c,agent.id,item.text)}\n${agentCreationPrompt(creation)}\n直接回覆，不執行 report；Claude、Codex、Antigravity、MiniMax 最後回覆由官方 hook 顯示，不需要讀取外部回報工具。受阻就停止，不改權限。\n${t.cwd!==c.cwd?'專案根目錄：'+c.cwd+'；附件及專案相對路徑以此為準。\n':''}本次訊息：${item.text}${agent.provider==='minimax'?'\n工作台回覆綁定：最後答案末尾保留 <herdr-reply-id>'+item.id+'</herdr-reply-id>，工作台會移除此標記，避免多位同引擎代理的回覆混淆。':''}`;
+  const team=item.peer||item.group?teamworkPrompt(c,agent,item):'';
+  if(team===null){fs.renameSync(path.join(dir,item.name),path.join(dir,item.name+'.cancelled'));continue;}
+  const creation=!team&&canProvisionForMessage(c,agent.id,item.allowAgentCreation)?item.id:null;
+  const {prompt,primer}=turnPrompt(c,agent,item,{team,creation,primed:bindings[id].primer,cwd:t.cwd});
   bindings[id].awaitingReply=true;bindings[id].delivered=false;bindings[id].lastMessageId=item.id;bindings[id].lastSentAt=Date.now();bindings[id].turnAtDelivery=t.turn;save(file,bindings);
   if(item.collaborationId){const source=chatScope(c,item.collaborationSourceChat??c.chat),jobs=read(path.join(source.teamDir,'collaborations.json'))||{},job=jobs[item.collaborationId];if(!job||job.targetAgent!==agent.id)throw Error('Invalid collaboration binding.');bindings[id].activeJob=job.id;bindings[id].activeJobChat=source.chat||'legacy';save(file,bindings);job.targetTerminal=id;job.status='working';job.revision++;save(path.join(source.teamDir,'collaborations.json'),jobs);}
 
-  c.run('hc',['send',id,prompt]);bindings[id].delivered=true;save(file,bindings);save(path.join(c.teamDir,'direct-delivery.json'),{terminal:id,time:Date.now()});fs.renameSync(path.join(dir,item.name),path.join(dir,item.name+'.sent'));log(c,'系統','訊息已直接送到 '+agent.name+'。','delivery',{messageId:item.id,delivery:'sent',target:agent.id,direct:true,provider:agent.provider});return{sent:1,terminal:id};
+  c.run('hc',['send',id,prompt]);bindings[id].delivered=true;bindings[id].primer=primer;save(file,bindings);save(path.join(c.teamDir,'direct-delivery.json'),{terminal:id,time:Date.now()});fs.renameSync(path.join(dir,item.name),path.join(dir,item.name+'.sent'));log(c,'系統','訊息已直接送到 '+agent.name+'。','delivery',{messageId:item.id,delivery:'sent',target:agent.id,direct:true,provider:agent.provider});return{sent:1,terminal:id};
   }
   return blocked||{sent:0};
  }finally{release();}

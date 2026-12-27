@@ -5,6 +5,8 @@ import {agentPolicyPrompt,networkPreapproved,reviewNewRole} from './agent-policy
 import {projectMemoryPrompt,conversationHistoryPrompt} from './project-memory.mjs';
 import {saveProviderUsage} from './provider-usage.mjs';
 import {checklist,updateChecklist} from './checklist.mjs';
+import {advanceTeamwork} from './teamwork.mjs';
+import {wakeQueue} from './queue-wake.mjs';
 import {drainDirect,directReply,drainCollaboration,directTerminal,legacyCollaborationReply,agentCreationPrompt,withRosterState,mirrorWorkerReport,settleWorkerTurn,reserveWorkerTurn,launchWorkerMember,collaborate,reconcileWorkerMembers,withWorkerState,recoverWorkerBinding} from './direct.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -216,7 +218,7 @@ export function enqueueChat(c, text, id=randomUUID(), allowAgentCreation=false) 
   }
   if(allowAgentCreation===true&&(!canCreateAgent(c,null)||routed.target!=='team'))throw Error('請將新增代理的授權交給目前的領頭羊。');
   save(path.join(dir,`${id}.json`),{id,original,...routed,allowAgentCreation,createdAt:new Date().toISOString(),sequence:process.hrtime.bigint().toString().padStart(24,'0')});
-  log(c,'你',original,'user',{messageId:id,delivery:'queued',target:routed.target});
+  log(c,'你',original,'user',{messageId:id,delivery:'queued',target:routed.target});wakeQueue(c.appHome);
   return {id,queued:true,target:routed.target};
 }
 function conversationContexts(c) {
@@ -329,6 +331,8 @@ export function drainChats(c) {
   }finally{release();}
 }
 export function drainProject(c) {
+  // Teamwork bookkeeping must never stop ordinary message delivery.
+  try{advanceTeamwork(c);}catch{}
   return conversationContexts(c).filter(x=>fs.existsSync(teamDir(x))).map(x=>({chat:x.chat,recovery:recoverClaudeReplies(x),...drain(x),directQueue:drainDirect(x),collaborationQueue:drainCollaboration(x),chatQueue:drainChats(x)}));
 }
 const usageProvider={Claude:'claude',Codex:'codex',Antigravity:'antigravity',MiniMax:'minimax'};

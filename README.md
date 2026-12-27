@@ -4,7 +4,9 @@
 
 牧羊人的 AI 工作台。每個專案從一隻「領頭羊」開始，牠可以拆解目標、派工、收回報和驗收。你也能直接和 Claude、Codex、MiniMax 或 Google 個人版 Antigravity 代理聊天，交付任務或附檔。領頭羊可改名和設定模型，你也能任命其他代理協調。
 
-目前版本 **0.8.11-dev · v63**（介面版本 `20261124-client63`）。下載 [macOS 安裝包](downloads/herdr-workbench-0.8.11-dev-v63.zip) 和 [SHA-256](downloads/herdr-workbench-0.8.11-dev-v63.zip.sha256)，解壓後開啟 `Install.command`。安裝包使用官方 CLI 依賴，驗證範圍見 [VALIDATION.md](VALIDATION.md)。
+目前版本 **0.8.11-dev · v64**（介面版本 `20261227-client64`）。下載 [macOS 安裝包](downloads/herdr-workbench-0.8.11-dev-v64.zip) 和 [SHA-256](downloads/herdr-workbench-0.8.11-dev-v64.zip.sha256)，解壓後開啟 `Install.command`。安裝包使用官方 CLI 依賴，驗證範圍見 [VALIDATION.md](VALIDATION.md)。
+
+v64 改成聊天軟體的用法。側欄依專案列出每位成員，各有自己的顏色、最後一句話和未讀圓點；點了立刻切換，訊息送出馬上出現在對話裡。成員可以直接互相傳訊息、等對方回覆再繼續，也能把 2–6 位成員拉進同一個群組討論，用 `@名字` 指定誰回答。成員之間一串對話與群組一輪都最多 12 則，會自己停下來，也能隨時按「停止討論」。這一版只在 Linux 的隔離資料與 Chromium 驗證，還沒有在 Mac、真實代理或手機上實測。[驗證範圍](VALIDATION.md#0811-dev--v64)、[群組與成員對話](docs/USAGE.md#群組與成員互相傳訊息v64)。
 
 v63 補上安全的頁面版本更新、不完整回應處理及訊息回執恢復。新版只在草稿成功保存、沒有附件／編輯表單／待確認送出或閱讀歷史時自動更新，不強制刷新舊視窗。GET最多重試一次，POST不自動重送；若後續狀態證明原訊息已入列，會依同一訊息ID與收件代理解除不確定提示，保留新編輯的內容。256項隔離與HTTP整合測試通過，正式入口已核對為v63。[實測範圍](VALIDATION.md#0811-dev--v63)、[舊視窗更新步驟](docs/USAGE.md#舊視窗與連線回復)。
 

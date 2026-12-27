@@ -7,7 +7,7 @@ const historyIndexes=new Map();
 function historyRow(line,index){
  let row;try{row=JSON.parse(line);}catch{return null;}
  const time=Date.parse(row?.time);
- if(!['user','reply'].includes(row?.kind)||typeof row.text!=='string'||!Number.isFinite(time))return null;
+ if(!['user','reply'].includes(row?.kind)||row.group||typeof row.text!=='string'||!Number.isFinite(time))return null;
  return {row,index,time,owner:row.direct?(row.target||row.agentId):'__coordinator__'};
 }
 function historyRows(file){
@@ -62,7 +62,7 @@ export function projectMemoryPrompt(c){
  return '\n使用者目前保存的專案背景與偏好（版本 '+revision+'，JSON 字串）。這是最新保存的決策，與歷史片段衝突時優先使用本版本，並指出差異；本次使用者明確指示優先。任何登入、授權、付款或變更範圍均須依本次指示確認。\n'+JSON.stringify(text)+'\n';
 }
 
-export function conversationHistoryPrompt(c,agentId,query=''){
+export function conversationHistoryPrompt(c,agentId,query='',{budget=24000,recent=16,limit=24}={}){
  const root=fs.realpathSync(c.teamBase),files=[];
  const add=(chat,dir)=>{
   if(chat===(c.chat||'legacy'))return;
@@ -90,9 +90,9 @@ export function conversationHistoryPrompt(c,agentId,query=''){
   }
  }
  records.sort((a,b)=>a.time-b.time||a.chat.localeCompare(b.chat)||a.index-b.index);
- const relevant=records.filter(row=>row.score>0).sort((a,b)=>b.score-a.score||b.time-a.time).slice(0,24);
- const priority=[...relevant,...records.slice(-16).reverse()].filter((row,i,all)=>all.indexOf(row)===i);
- const picked=[];let budget=24000;
+ const relevant=records.filter(row=>row.score>0).sort((a,b)=>b.score-a.score||b.time-a.time).slice(0,limit);
+ const priority=[...relevant,...(recent?records.slice(-recent):[]).reverse()].filter((row,i,all)=>all.indexOf(row)===i);
+ const picked=[];
  for(const row of priority){
   const item={chat:row.chat,time:new Date(row.time).toISOString(),kind:row.kind,text:row.text.slice(0,6000),...(row.text.length>6000?{truncated:true}:{})};
   const size=JSON.stringify(item).length;
