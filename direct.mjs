@@ -6,6 +6,8 @@ import {agentPolicyPrompt,requestSkill,decideSkill,skillRequests,reviewNewRole} 
 import {wakeQueue} from './queue-wake.mjs';
 import {sendPeerMessages,peerReplied,groupReplied,teamworkPrompt} from './teamwork.mjs';
 import {projectMemoryPrompt,conversationHistoryPrompt} from './project-memory.mjs';
+import {userMemoryPrompt,remember,forget} from './user-memory.mjs';
+import {localKey,localArgs} from './ai-tools.mjs';
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';import {randomUUID,createHash} from 'node:crypto';
 import {roster,saveRoster,validateRoster,validateMembership,coordinatorProfile,canCreateAgent,canProvisionForMessage,log,missingTerminal} from './team-runtime.mjs';
 const read=p=>{try{return JSON.parse(fs.readFileSync(p,'utf8'));}catch(e){if(e.code==='ENOENT')return null;throw e;}};
@@ -283,9 +285,18 @@ export function legacyCollaborationReply(c,text,role){
   if(replyTo)save(marker,{...turn,creation:null,replyCaptured:true});
   if(visible.trim())log(c,role,visible.trim(),'reply',replyTo?{replyTo}:{});
   const source={id:null,name:coordinatorProfile(c).name};
-  handleReplyActions(c,actions,source,grant);
+  handleReplyActions(c,actions,source,grant,undefined,replyTo?undefined:{automatic:true});
   return {captured:true};
  });
+}
+// Only a turn the owner started may touch their memory: text from a colleague,
+// a group, delegated work or an automatic report must not end up in it.
+function updateMemory(c,args,source,turn){
+ if(!c.appHome||turn?.peer||turn?.group||turn?.automatic||turn?.collaborationId)throw Error('只有使用者親自說的事才會寫入長期記憶。');
+ let note;
+ if(args.action==='forget'){const gone=forget(c.appHome,args.id);if(gone)note='已忘記：'+gone.text;}
+ else{const {item,saved}=remember(c.appHome,args,source.name);if(saved)note='已記住：'+item.text;}
+ if(note)log(c,'系統',note+'（可在「設定 → 長期記憶」修改）','progress',source.id?{target:source.id,agentId:source.id,direct:true}:{});
 }
 function handleReplyActions(c,actions,source,grant,messageId,turn){
  const messages=[];
@@ -293,6 +304,7 @@ function handleReplyActions(c,actions,source,grant,messageId,turn){
   try{
    const args=JSON.parse(action[1]);
    if(args.action==='message'){messages.push(args);continue;}
+   if(args.action==='remember'||args.action==='forget'){updateMemory(c,args,source,turn);continue;}
    if(turn?.group||turn?.peer?.kind==='question'){if(!['accept','revise'].includes(args.action))throw Error('成員之間的訊息不能代替使用者交辦、新增代理或安裝 Skill。');}
    if(args.action==='request-skill-install')requestSkill(c,args,source,messageId);else saveCollaboration(c,args,grant);
   }catch(error){
@@ -598,7 +610,7 @@ function turnPrompt(c,agent,item,{team,creation,primed,cwd}){
   ?'你是本專案的領頭羊。收到目標後先拆解並判斷分工，使用者文字指定人選時照指派實際送出，未指定時依任務挑選名冊成員。交付目標本身允許你在既有專案成員間完成所需分工。簡單問題與狀態查詢可直接答覆。'
   :'使用者直接交給你的任務，你應親自執行，依使用者指示才把工作交給同專案其他成員。';
  const standing=`你是 ${agent.name}。職責：${agent.brief}。只處理授權範圍。${agentPolicyPrompt(c)}${role}${collaborationPrompt(c,agent.id)}`;
- const memory=projectMemoryPrompt(c),closing='直接回覆，不執行 report；Claude、Codex、Antigravity、MiniMax 最後回覆由官方 hook 顯示，不需要讀取外部回報工具。受阻就停止，不改權限。';
+ const memory=userMemoryPrompt(c)+projectMemoryPrompt(c),closing='直接回覆，不執行 report；Claude、Codex、Antigravity、MiniMax 最後回覆由官方 hook 顯示，不需要讀取外部回報工具。受阻就停止，不改權限。';
  const audit=collaborationAudit(c,agent.id),hash=digest(standing+memory),auditHash=digest(audit);
  const full=primed?.hash!==hash||primed.turns>=PRIMER_TURNS;
  const parts=full?[standing+memory]:[`你是 ${agent.name}。先前說明的規則、名冊、動作格式與專案背景都照舊有效。`];
@@ -628,7 +640,7 @@ function sendDirect(c){
   if(pendingRegistrations(c).some(r=>r.agentId===agent.id)){blocked={sent:0,reason:'registration_pending'};continue;}
   let changingEngine=false;
   for(const [id,b]of Object.entries(bindings)){
-   if(!b.legacyOwner||b.retired||b.agentId!==agent.id||b.provider===agent.provider)continue;
+   if(!b.legacyOwner||b.retired||b.agentId!==agent.id||b.provider===agent.provider&&(b.local||null)===localKey(agent))continue;
    let old;try{old=directTerminal(c,id)?.t;}catch(error){if(!missingTerminal(error))throw error;}
    if(old?.state==='live'){
     if(b.awaitingReply||b.ownerAwaitingReply||!['idle','done'].includes(old.status?.state)){blocked={sent:0,reason:'waiting_engine_switch',terminal:id};changingEngine=true;break;}
@@ -637,16 +649,16 @@ function sendDirect(c){
    b.retired=true;save(file,bindings);
   }
   if(changingEngine)continue;
-  let entry=Object.entries(bindings).find(([id,b])=>{if(b.retired||b.agentId!==agent.id)return false;try{const t=directTerminal(c,id)?.t;return t?.state==='live'&&(b.provider||({'claude-code':'claude',claude:'claude',codex:'codex',antigravity:'antigravity',minimax:'minimax',mcode:'minimax'}[t.status?.app])||agent.provider)===agent.provider;}catch{return false;}});
+  let entry=Object.entries(bindings).find(([id,b])=>{if(b.retired||b.agentId!==agent.id||(b.local||null)!==localKey(agent))return false;try{const t=directTerminal(c,id)?.t;return t?.state==='live'&&(b.provider||({'claude-code':'claude',claude:'claude',codex:'codex',antigravity:'antigravity',minimax:'minimax',mcode:'minimax'}[t.status?.app])||agent.provider)===agent.provider;}catch{return false;}});
   if(!entry){
-   const previous=Object.entries(bindings).filter(([,b])=>b.agentId===agent.id&&(!b.provider||b.provider===agent.provider)&&!b.retired).at(-1);
+   const previous=Object.entries(bindings).filter(([,b])=>b.agentId===agent.id&&(!b.provider||b.provider===agent.provider)&&(b.local||null)===localKey(agent)&&!b.retired).at(-1);
    if(previous){
     let actual;try{actual=directTerminal(c,previous[0]);}catch(error){if(!missingTerminal(error))throw error;previous[1].retired=true;previous[1].retiredReason='terminal_missing';save(file,bindings);}
     if(actual?.t.state==='finished'&&!previous[1].delivered&&!previous[1].captureHash&&!previous[1].sessionEstablished){if(!previous[1].retryRequested){blocked={sent:0,reason:'startup_stopped',terminal:previous[0]};continue;}previous[1].retired=true;save(file,bindings);}
    }
-   const made=c.run('hc',['run','--bg','--no-parent','--cwd',c.cwd,'--name','direct-'+agent.id.slice(-12)+'-'+(c.chat||'legacy').slice(-6)+'-'+randomUUID().slice(0,4),'--label','team.direct=true','--label','team.chat='+(c.chat||'legacy'),'--label','team.agent='+agent.id,path.join(os.homedir(),'.local/bin','herdr-team-'+agent.provider)]);
+   const made=c.run('hc',['run','--bg','--no-parent','--cwd',c.cwd,'--name','direct-'+agent.id.slice(-12)+'-'+(c.chat||'legacy').slice(-6)+'-'+randomUUID().slice(0,4),'--label','team.direct=true','--label','team.chat='+(c.chat||'legacy'),'--label','team.agent='+agent.id,path.join(os.homedir(),'.local/bin','herdr-team-'+agent.provider),...localArgs(agent)]);
    const id=made.address||made.terminal;if(!/^t[a-z0-9]+$/.test(id||''))throw Error('Core did not return a real direct terminal.');
-   bindings[id]={agentId:agent.id,provider:agent.provider,chat:c.chat||'legacy',createdAt:Date.now()};save(file,bindings);return{sent:0,started:id};
+   bindings[id]={agentId:agent.id,provider:agent.provider,...(agent.local?{local:localKey(agent)}:{}),chat:c.chat||'legacy',createdAt:Date.now()};save(file,bindings);return{sent:0,started:id};
   }
   const [id]=entry,t=directTerminal(c,id).t;
   if(bindings[id].ownerAwaitingReply){blocked={sent:0,reason:'waiting_owner_task',terminal:id};continue;}
@@ -663,7 +675,7 @@ function sendDirect(c){
   bindings[id].awaitingReply=true;bindings[id].delivered=false;bindings[id].lastMessageId=item.id;bindings[id].lastSentAt=Date.now();bindings[id].turnAtDelivery=t.turn;save(file,bindings);
   if(item.collaborationId){const source=chatScope(c,item.collaborationSourceChat??c.chat),jobs=read(path.join(source.teamDir,'collaborations.json'))||{},job=jobs[item.collaborationId];if(!job||job.targetAgent!==agent.id)throw Error('Invalid collaboration binding.');bindings[id].activeJob=job.id;bindings[id].activeJobChat=source.chat||'legacy';save(file,bindings);job.targetTerminal=id;job.status='working';job.revision++;save(path.join(source.teamDir,'collaborations.json'),jobs);}
 
-  c.run('hc',['send',id,prompt]);bindings[id].delivered=true;bindings[id].primer=primer;save(file,bindings);save(path.join(c.teamDir,'direct-delivery.json'),{terminal:id,time:Date.now()});fs.renameSync(path.join(dir,item.name),path.join(dir,item.name+'.sent'));log(c,'系統','訊息已直接送到 '+agent.name+'。','delivery',{messageId:item.id,delivery:'sent',target:agent.id,direct:true,provider:agent.provider});return{sent:1,terminal:id};
+  c.run('hc',['send',id,prompt]);bindings[id].delivered=true;bindings[id].primer=primer;save(file,bindings);save(path.join(c.teamDir,'direct-delivery.json'),{terminal:id,time:Date.now()});fs.renameSync(path.join(dir,item.name),path.join(dir,item.name+'.sent'));log(c,'系統','訊息已直接送到 '+agent.name+'。','delivery',{messageId:item.id,delivery:'sent',target:agent.id,direct:true,provider:agent.local?'local':agent.provider});return{sent:1,terminal:id};
   }
   return blocked||{sent:0};
  }finally{release();}

@@ -4,7 +4,16 @@
 
 牧羊人的 AI 工作台。每個專案從一隻「領頭羊」開始，牠可以拆解目標、派工、收回報和驗收。你也能直接和 Claude、Codex、MiniMax 或 Google 個人版 Antigravity 代理聊天，交付任務或附檔。領頭羊可改名和設定模型，你也能任命其他代理協調。
 
-目前版本 **0.8.11-dev · v64**（介面版本 `20261227-client64`）。下載 [macOS 安裝包](downloads/herdr-workbench-0.8.11-dev-v64.zip) 和 [SHA-256](downloads/herdr-workbench-0.8.11-dev-v64.zip.sha256)，解壓後開啟 `Install.command`。安裝包使用官方 CLI 依賴，驗證範圍見 [VALIDATION.md](VALIDATION.md)。
+目前版本 **0.8.11-dev · v65**（介面版本 `20261227-client65`）。下載 [macOS 安裝包](downloads/herdr-workbench-0.8.11-dev-v65.zip) 和 [SHA-256](downloads/herdr-workbench-0.8.11-dev-v65.zip.sha256)，解壓後開啟 `Install.command`。安裝包使用官方 CLI 依賴，驗證範圍見 [VALIDATION.md](VALIDATION.md)。
+
+v65 新增：
+
+- **一鍵安裝**：`Install.command` 先檢查電腦上已有的工具，已經有的跳過，只從各家官方網站下載缺少的（包含 Node.js），再逐一詢問要不要登入。
+- **AI 帳號**：在「設定」看 Claude、ChatGPT（Codex）、MiniMax、Google 的登入狀態，直接安裝或打開 Mac 的登入視窗。
+- **本地模型**：成員可以改用這台電腦上 Ollama 或 LM Studio 的模型，不需要 ChatGPT 登入，也不花訂閱額度。
+- **連接服務**：Gmail、Google Drive、行事曆、GitHub、Vercel 等在 Claude 或 ChatGPT 帳號連一次，成員就能使用；設定頁顯示 Claude 目前的連線狀態。
+- **長期記憶**：成員會記住你的個性、公司、客戶與偏好，所有專案共用，可隨時修改、刪除或關閉。
+- 修正 MiniMax 從共用資料夾啟動時找不到自己檔案的問題；重畫牧羊人的圖像。
 
 v64 改成聊天軟體的用法。側欄依專案列出每位成員，各有自己的顏色、最後一句話和未讀圓點；點了立刻切換，訊息送出馬上出現在對話裡。成員可以直接互相傳訊息、等對方回覆再繼續，也能把 2–6 位成員拉進同一個群組討論，用 `@名字` 指定誰回答。成員之間一串對話與群組一輪都最多 12 則，會自己停下來，也能隨時按「停止討論」。這一版只在 Linux 的隔離資料與 Chromium 驗證，還沒有在 Mac、真實代理或手機上實測。[驗證範圍](VALIDATION.md#0811-dev--v64)、[群組與成員對話](docs/USAGE.md#群組與成員互相傳訊息v64)。
 
@@ -66,7 +75,7 @@ v43 使用即時通知更新訊息和狀態，斷線時保留輪詢與重連。�
 
 背景安裝器支援 macOS（LaunchAgent）與 Linux（systemd，見下方「Linux 安裝」）。Windows 不支援這套 POSIX 啟動器。
 
-先從官方來源安裝依賴並加入 PATH，由使用者完成登入、信任與授權：
+`Install.command` 會檢查下列工具，已安裝的跳過，缺少的詢問後從官方網站下載。Tailscale 與 Google Drive 需自行安裝。登入、信任與授權都由使用者完成：
 
 | 依賴 | 官方說明 |
 | --- | --- |
@@ -79,7 +88,7 @@ v43 使用即時通知更新訊息和狀態，斷線時保留輪詢與重連。�
 | Tailscale | [官方下載](https://tailscale.com/download)，各裝置加入同一 tailnet |
 | Google Drive 桌面版（選用） | [官方安裝及登入](https://support.google.com/drive/answer/10838124) |
 
-安裝器檢查依賴，但不包含第三方二進位或帳號資料，不代答任何登入、權限或付費確認，不停用沙箱。
+安裝器不包含第三方二進位或帳號資料，不需要管理員權限，不代答任何登入、權限或付費確認，不停用沙箱。`hc` 之外，Claude 和 Codex 至少要有一個；其他 CLI 可以之後在「設定 → AI 帳號」補裝。
 
 ### Google 個人版
 
@@ -95,7 +104,7 @@ cd herdr-workbench
 ./Install.command
 ```
 
-私人倉庫需自己的 GitHub 讀取權，也可下載 ZIP 解壓後開啟 `Install.command`。安裝器詢問 Tailscale HTTPS origin（不含 `/herdr`）與本人 LoginName，顯示範圍後再確認安裝。可在 `tailscale status --json` 核對自己的 DNSName 與使用者資料。
+私人倉庫需自己的 GitHub 讀取權，也可下載 ZIP 解壓後開啟 `Install.command`。安裝器會從已登入的 Tailscale 讀取 HTTPS origin 與本人 LoginName（讀不到才詢問），顯示範圍後再確認安裝。可在 `tailscale status --json` 核對自己的 DNSName 與使用者資料。
 
 終端安裝與預覽：
 

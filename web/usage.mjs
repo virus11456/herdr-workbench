@@ -1,4 +1,4 @@
-const knownProviders=new Set(['claude','codex','minimax','antigravity']);
+const knownProviders=new Set(['claude','codex','minimax','antigravity','local']);
 const providerOf=event=>knownProviders.has(event.provider)?event.provider:'unknown';
 
 // Count only observed Workbench deliveries and correlated replies in the loaded window.

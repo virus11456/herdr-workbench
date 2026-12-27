@@ -6,16 +6,18 @@ import {createMessageList} from './message-list.mjs';
 import {agentActivity,replyProgress} from './activity.mjs';
 import {blobLooks,createBlob} from './blob.mjs';
 import {createOutbox} from './outbox.mjs';
+import {mountHostSettings} from './host-settings.mjs';
 'use strict';
 const $=id=>document.getElementById(id);
-const UI_BUILD='20261227-client64';
+const UI_BUILD='20261227-client65';
 const legacyAgent='__coordinator__';
-const providers={claude:'Claude',codex:'Codex',minimax:'MiniMax',antigravity:'Google / Antigravity'};
+const providers={claude:'Claude',codex:'Codex',minimax:'MiniMax',antigravity:'Google / Antigravity',local:'本地模型'};
 const providerName=value=>providers[value]||value||'代理';
 const modelNames={'claude-opus-5-5':'Opus 5.5','claude-fable-5-2':'Fable 5.2'};
 const modelName=model=>modelNames[model]||model;
 function modelLabel(agent,terminal,last){
  if(terminal?.modelObserved&&terminal.model)return modelName(terminal.model);
+ if(agent.local)return '本地模型 · '+agent.local.model;
  const preferred=agent.provider==='claude'?(agent.model||'claude-opus-5-5'):null;
  if(preferred&&preferred!==last?.model)return '下次：'+modelName(preferred);
  if(last?.provider===agent.provider&&last.model)return '上次：'+modelName(last.model);
@@ -467,7 +469,7 @@ function navEntries(query){
  for(const project of state?.projects||[]){
   const lead=project.agentWorkspace?[]:[{id:legacyAgent,name:project.coordinatorName||'領頭羊',provider:project.coordinatorProvider}],members=[...lead,...project.agents],whole=match(project.name),prefs=project.sidebar||{order:members.map(a=>a.id),pinned:[]};
   const order=[...prefs.order.filter(id=>prefs.pinned.includes(id)),...prefs.order.filter(id=>!prefs.pinned.includes(id))];
-  const rows=[...order.map(id=>members.find(a=>a.id===id)).filter(a=>a&&(whole||match(a.name+' '+providerName(a.provider)))).map(a=>({id:a.id,name:a.name,pinned:prefs.pinned.includes(a.id)})),
+  const rows=[...order.map(id=>members.find(a=>a.id===id)).filter(a=>a&&(whole||match(a.name+' '+providerName(a.local?'local':a.provider)))).map(a=>({id:a.id,name:a.name,pinned:prefs.pinned.includes(a.id)})),
    ...(project.groups||[]).filter(g=>whole||match(g.name)).map(g=>({id:groupKey(g.id),name:g.name,group:g}))];
   const workers=(project.temporaryWorkers||[]).filter(w=>whole||match(w.name));
   if(query&&!rows.length&&!workers.length&&!whole)continue;
@@ -818,7 +820,7 @@ function messageEntries(messages,timeline){
 }
 function render(){
  if($('team-dialog').open&&$('conversation-usage-section').open)renderUsage();
- $('workbench-version').textContent=state.appVersion?`版本 ${state.appVersion} · v64`:'版本待確認';
+ $('workbench-version').textContent=state.appVersion?`版本 ${state.appVersion} · v65`:'版本待確認';
  renderNav();renderHead();renderStatus();const agent=currentAgent();renderSkillRequests(agent);
  renderAttention();renderTasks();
  const owner=selectedAgent||legacyAgent,timeline=state.timeline?.agent===owner?state.timeline:null;
@@ -959,19 +961,27 @@ function editAgent(agent=null){
  $('agent-brief').value=agent?.brief||'';
  const provider=$('agent-provider');
  for(const option of provider.options)option.hidden=option.disabled=coordinator&&!['claude','codex'].includes(option.value);
- provider.value=coordinator?(state.coordinatorProvider||'claude'):agent?.provider||'codex';
+ provider.value=coordinator?(state.coordinatorProvider||'claude'):agent?.local?'local':agent?.provider||'codex';
+ showLocalPicker();
  $('agent-model').value=(coordinator?state.coordinatorPreferredModel:agent?.model)||'claude-opus-5-5';
  $('agent-model-label').hidden=!agent||$('agent-provider').value!=='claude';
  $('agent-model-observed').hidden=!agent;
  $('agent-settings-help').hidden=!agent;
  $('agent-save').textContent=agent?'保存設定':'建立代理';
  const observed=coordinator?state.coordinatorModel:terminalFor(agent||{})?.model;
- $('agent-model-observed').textContent=provider.value==='codex'?'Codex 使用主機 CLI 設定的模型。':observed?'最近確認模型：'+(modelNames[observed]||observed):'最近使用的模型會在引擎回覆後顯示。';
+ $('agent-model-observed').textContent=provider.value==='local'?'':provider.value==='codex'?'Codex 使用主機 CLI 設定的模型。':observed?'最近確認模型：'+(modelNames[observed]||observed):'最近使用的模型會在引擎回覆後顯示。';
  $('agent-save-error').textContent='';
  $('appoint-agent').hidden=!agent||coordinator;$('appoint-agent').disabled=state.coordinatorAgentId===agent?.id;$('remove-agent').hidden=true;$('remove-agent').disabled=!!agent&&!!terminalFor(agent);$('agent-dialog').showModal();
 }
 $('manage-team').onclick=openTeam;
 $('close-dialog').onclick=$('cancel-dialog').onclick=()=>$('agent-dialog').close();
+const hostSettings=mountHostSettings({$,el,api});
+function showLocalPicker(){
+ const local=$('agent-provider').value==='local';$('agent-local-label').hidden=$('agent-local-help').hidden=!local;
+ if(local)hostSettings.loadLocalPicker(editingAgent?.local);
+}
+// A local model is a Codex member whose requests stay on this computer.
+const engineChoice=()=>$('agent-provider').value==='local'?{provider:'codex',local:hostSettings.pickedLocal()}:{provider:$('agent-provider').value};
 async function saveAgent(remove=false){
  if(editingProject!==selection.project||editingRevision!==state.rosterRevision)throw Error('代理設定已在其他畫面更新。請保留目前輸入，關閉後重新開啟設定再核對。');
  let expectedRevision=editingRevision;
@@ -984,7 +994,7 @@ async function saveAgent(remove=false){
   await api('coordinator',{name:$('agent-name').value.trim(),...(changed?{provider}:{})});
   $('agent-dialog').close();notice(message);await refresh();return;
  }
- const a={id:editing||'agent-'+crypto.randomUUID().slice(0,12),name:$('agent-name').value.trim(),group:$('agent-group').value.trim(),brief:$('agent-brief').value.trim(),provider:$('agent-provider').value,level:state.agents.find(a=>a.id===editing)?.level||'worker'};
+ const a={id:editing||'agent-'+crypto.randomUUID().slice(0,12),name:$('agent-name').value.trim(),group:$('agent-group').value.trim(),brief:$('agent-brief').value.trim(),...engineChoice(),level:state.agents.find(a=>a.id===editing)?.level||'worker'};
  let modelMessage='';if(!remove&&a.provider==='claude'){a.model=editing?$('agent-model').value:'claude-opus-5-5';const old=state.agents.find(x=>x.id===a.id);if(old?.provider==='claude'&&a.model!==(old.model||'claude-opus-5-5')){const result=await api('agent-model',{agentId:a.id,model:a.model});modelMessage=result.message;await refresh();const current=state.agents.find(x=>x.id===a.id);if(!current||['name','group','brief','provider','level'].some(key=>(current[key]||'')!==(editingAgent[key]||'')))throw Error('模型已更新，但其他代理設定同時變動。請關閉後重新核對；未覆寫其他設定。');expectedRevision=state.rosterRevision;}}
  const agents=remove?state.agents.filter(x=>x.id!==a.id):editing?state.agents.map(x=>x.id===a.id?a:x):[...state.agents,a];
  await api('roster',{agents,rosterRevision:expectedRevision});persistDraft();selectedAgent=remove?null:a.id;$('agent-dialog').close();notice(modelMessage||'代理設定已保存。');await refresh();restoreDraft();
@@ -1196,7 +1206,8 @@ $('retry-start').onclick=async()=>{const button=$('retry-start');button.disabled
 $('agent-provider').onchange=()=>{
  const provider=$('agent-provider').value;
  $('agent-model-label').hidden=!editing||provider!=='claude';
- $('agent-model-observed').textContent=provider==='codex'?'Codex 使用主機 CLI 設定的模型。':'最近使用的模型會在引擎回覆後顯示。';
+ $('agent-model-observed').textContent=provider==='codex'?'Codex 使用主機 CLI 設定的模型。':provider==='local'?'':'最近使用的模型會在引擎回覆後顯示。';
+ showLocalPicker();
 };
 
 $('appoint-agent').onclick=async()=>{const button=$('appoint-agent');button.disabled=true;try{if(editingProject!==selection.project||editingRevision!==state.rosterRevision)throw Error('代理設定已在其他畫面更新，請重新開啟後再任命。');const result=await api('appoint',{agentId:editing});persistDraft();$('agent-dialog').close();selectedAgent=editing;restoreDraft();notice('已任命協調者，使用 '+providerName(result.provider)+'。');await refresh();}catch(error){$('agent-save-error').textContent=error.message;}finally{button.disabled=state.coordinatorAgentId===editing;}};

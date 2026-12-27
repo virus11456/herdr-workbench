@@ -10,7 +10,7 @@
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
-import {findTool} from './setup.mjs';
+import {findTool} from './ai-tools.mjs';
 
 export const INSTALL_GUIDANCE={
  hc:{command:null,source:'https://github.com/herdrdev/herdr-core#install'},

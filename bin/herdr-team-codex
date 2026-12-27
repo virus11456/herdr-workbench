@@ -9,6 +9,8 @@ if [ -n "${HC_TERMINAL_ID:-}" ]; then
 fi
 # Enable only the owner's scoped network grant; keep other permissions unchanged.
 if [ "$("$HOME/.local/bin/herdr-team-runtime" network-enabled)" = true ]; then
-  set -- --search --sandbox workspace-write -c sandbox_workspace_write.network_access=true "$@"
+  # Hosted web search does not exist on a local model server.
+  case " $* " in *" --oss "*) ;; *) set -- --search "$@";; esac
+  set -- --sandbox workspace-write -c sandbox_workspace_write.network_access=true "$@"
 fi
 exec "$HOME/.local/bin/codex" --no-daemon -c @NOTIFY_CONFIG@ "$@"

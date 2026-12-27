@@ -3,6 +3,8 @@ import {tailLines} from './jsonl.mjs';
 import {hookReplyContext,recoverClaudeReplies} from './reply-recovery.mjs';
 import {agentPolicyPrompt,networkPreapproved,reviewNewRole} from './agent-policy.mjs';
 import {projectMemoryPrompt,conversationHistoryPrompt} from './project-memory.mjs';
+import {userMemoryPrompt} from './user-memory.mjs';
+import {localModel} from './ai-tools.mjs';
 import {saveProviderUsage} from './provider-usage.mjs';
 import {checklist,updateChecklist} from './checklist.mjs';
 import {advanceTeamwork} from './teamwork.mjs';
@@ -57,6 +59,8 @@ export function validateRoster(value) {
     if (!Object.hasOwn(workerTemplates,a.provider) || !['manager','worker'].includes(a.level)) throw new Error('代理引擎或職責無效。');
     const out={id:a.id,provider:a.provider,level:a.level};
     if(a.model!==undefined){if(a.provider!=='claude'||!Object.hasOwn(claudeModels,a.model))throw Error('此代理模型選擇無效。');out.model=a.model;}
+    // A local model still runs in Codex, pointed at a model server on this computer.
+    if(a.local!==undefined){if(a.provider!=='codex')throw Error('本地模型設定無效。');out.local=localModel(a.local);}
     for (const [key,max] of [['name',40],['group',40],['brief',1000]]) {
       if (typeof (a[key] ?? '') !== 'string' || (key==='name' && !a[key]?.trim()) || (a[key] || '').length > max || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(a[key] || '')) throw new Error('請填寫有效的代理名稱、分組與職責。');
       out[key]=(a[key] || '').trim();
@@ -79,14 +83,14 @@ export function saveRoster(c,value) {
     if(current.some(a=>a.id==='starter')&&!agents.some(a=>a.id==='starter'))throw Error('預設領頭羊不能刪除；可以改名、設定模型或另外任命協調者。');
     const file=path.join(c.teamBase || path.join(c.cwd,'.herdr-team'),'roster.json');
     const original=read(file)??read(path.join(teamDir(c),'roster.json'))??[];
-    const preserved=agents.map(a=>{const value={...original.find(old=>old.id===a.id),...a};if(!Object.hasOwn(a,'model'))delete value.model;return value;});
+    const preserved=agents.map(a=>{const value={...original.find(old=>old.id===a.id),...a};for(const key of ['model','local'])if(!Object.hasOwn(a,key))delete value[key];return value;});
     save(file,preserved);
     const profile=coordinatorProfile(c);if(profile.agentId){const selected=agents.find(a=>a.id===profile.agentId);save(path.join(c.teamBase||path.join(c.cwd,'.herdr-team'),'coordinator.json'),{...profile,agentId:selected?.id||null,...(selected?{name:selected.name}:{})});}
     return {agents,saved:true,started:false};
   });
 }
 export function teamBrief(c) {
-  return agentPolicyPrompt(c)+'專案協作：使用者交付目標後，你先拆解並判斷應該由誰執行。使用者在文字中點名某位代理或指定分工時，依要求實際派工。未指定人選時，依專案名冊和職責主動派工，需要協作即可用既有代理。單純問候、狀態查詢或簡單問題可直接答覆。點名、分析或選人都不能代替實際送達。專案代理名冊：\n'+JSON.stringify(roster(c))+'\n'+projectMemoryPrompt(c)+
+  return agentPolicyPrompt(c)+'專案協作：使用者交付目標後，你先拆解並判斷應該由誰執行。使用者在文字中點名某位代理或指定分工時，依要求實際派工。未指定人選時，依專案名冊和職責主動派工，需要協作即可用既有代理。單純問候、狀態查詢或簡單問題可直接答覆。點名、分析或選人都不能代替實際送達。專案代理名冊：\n'+JSON.stringify(roster(c))+'\n'+userMemoryPrompt(c)+projectMemoryPrompt(c)+
     '你是這段對話的協調入口，不是整個工作台唯一的中介。使用者可直接和每位代理聊天；已加入的代理可依使用者授權，透過工作台在彼此對話交付協作、收取真實回報、退回修正並驗收。不能宣稱所有訊息或代理協作都必須經過你。只處理交付給你的任務，不強制規劃→開發→審查。'+
     '以下 report／request 規則只適用你從本終端派出的舊版 worker，並不限制其他代理的直接對話。舊版工作代理可用 herdr-team-runtime report <總控ID> <角色> <協作請求與依據> 向自己的派工者回報，派工者必須接收並回覆處理結果；所有模式都不得繞過使用者權限或沙箱。'+
     '啟動 worker 後核對 first_message.sent，若為 false 則交給使用者處理登入或權限、確認狀態後才補送，不得假稱已收到任務。既有名冊代理派工使用 runtime request run 的 agentId 欄位；工作台會沿用原代理並排隊，回傳 reused=true、created=false、collaborationId，不能把排隊當送達，也不應因排隊改開新代理。對方忙碌或等確認就等原代理。回報後仍須核對並驗收。真正缺少適任角色才省略agentId建立新角色，提供displayName、creationReason、reviewedAgentIds（列出已比對的所有其他名冊ID）、profile（responsibilities、expertise、deliverables、verification、boundaries五項具體內容，各8–400字且總職責1000字內）；不得用單次影片或任務名稱取代長期角色。以綁定角色、引擎、回報與側欄狀態；保存同一請求 ID 並讀取 response 的 ok/result，queued 不是成功。'+
@@ -340,13 +344,14 @@ export function captureReply(event, c, role, usageSource) {
   const isClaude = role === 'Claude' && event.hook_event_name === 'Stop';
   const isCodex = ['Codex','Antigravity','MiniMax'].includes(role) && event.type === 'agent-turn-complete';
   if (!isClaude && !isCodex) return {captured: false};
-  if(role==='Codex'&&titleMetadata(event['last-assistant-message']))return{captured:false,reason:'session_title_metadata'};
+  if(role==='Codex'&&(titleMetadata(event['last-assistant-message'])||titleRequest(event)))return{captured:false,reason:'session_title_metadata'};
   let observedModel=event.modelName||event.model;
   if(role==='Codex'&&!observedModel&&directTerminal(c,c.terminal))try{const screen=c.run('hc',['read',c.terminal,'--json','--lines','0']).text||'';observedModel=screen.split('\n').slice(-8).flatMap(line=>{const match=line.match(/^\s*(GPT-[A-Za-z0-9.-]+)\s+(?:low|medium|high|xhigh|max)\s*[·|]/);return match?[match[1]]:[];}).at(-1);}catch{}
   const direct=directReply(c,isClaude?event.last_assistant_message:event['last-assistant-message'],String(event['turn-id']||event.session_id||''),observedModel);
   if(direct.captured){
     if(c.usageDir)try{
-      if(directTerminal(c,c.terminal)?.binding.provider===usageProvider[role])saveProviderUsage(c,usageProvider[role],event,usageSource);
+      const binding=directTerminal(c,c.terminal)?.binding;
+      if(binding?.provider===usageProvider[role])saveProviderUsage(c,usageProvider[role],event,usageSource,binding.local?'local':undefined);
     }catch{}
     return direct;
   }
@@ -367,6 +372,12 @@ export function captureReply(event, c, role, usageSource) {
   log(c, role, text, 'reply');
   return {captured:true};
 }
+// Codex also reports the turn in which it names the session. Hosted models
+// answer that with JSON; a local model may answer in plain words.
+function titleRequest(event){
+ const input=event['input-messages'];
+ return Array.isArray(input)&&input.length===1&&typeof input[0]==='string'&&input[0].startsWith('Generate a concise, single-line task title');
+}
 function titleMetadata(text) {
  try {const value=JSON.parse(text);return value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length===1&&typeof value.title==='string';}catch{return false;}
 }
@@ -378,7 +389,7 @@ function captureWorkerReply(event,c,role,control,usageSource) {return withWorker
  const worker=c.run('hc',['get',c.terminal]);
  if(worker.parent!==control.terminal||worker.labels?.['team.owner']!==control.terminal||worker.labels?.['team.chat']!==(c.chat||'legacy'))return{captured:false,reason:'foreign_worker'};
  const text=role==='Claude'?event.last_assistant_message:event['last-assistant-message'];if(typeof text!=='string'||!text.trim())return{captured:false};
- if(titleMetadata(text))return{captured:false,reason:'session_title_metadata'};
+ if(titleMetadata(text)||titleRequest(event))return{captured:false,reason:'session_title_metadata'};
  const hash=createHash('sha256').update(String(event['turn-id']??worker.turn??'')+'\n'+text).digest('hex');
  if(binding.captureHash===hash)return{captured:false,reason:'duplicate'};
  binding.capturedAt=Date.now();
