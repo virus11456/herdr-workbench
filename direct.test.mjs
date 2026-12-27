@@ -88,6 +88,12 @@ test('agents delegate in each other conversations, reject queued acceptance, rev
  assert.equal(collaborate(c,{action:'accept',id:queued.id,revision:job().revision,verification:'Verified terminal report and result.txt equal 42',evidence:[{path:'result.txt',sha256}]}).done,true);assert.equal(job().status,'done');
  assert.throws(()=>collaborate({...c,terminal:'tunitforeign'},{action:'delegate',agentId:'reviewer',task:'x',acceptance:'x'}),/registered/);
 });
+test('a Claude model switch goes to the open Claude terminal, not to another engine',async t=>{
+ const {c}=fixture(t);saveRoster(c,roster(c).map(agent=>agent.id==='engineer'?{...agent,provider:'claude'}:agent));
+ fs.mkdirSync(c.teamDir,{recursive:true});fs.writeFileSync(path.join(c.teamDir,'direct-bindings.json'),JSON.stringify({tclaude:{agentId:'engineer',provider:'claude',chat:c.chat},tcodex:{agentId:'engineer',provider:'codex',chat:c.chat}}));const sent=[];
+ c.run=(_cmd,args)=>{if(args[0]==='get')return{address:args[1],cwd:c.cwd,parent:null,state:'live',status:{app:args[1]==='tcodex'?'codex':'claude-code',state:'idle'},labels:{'team.direct':'true','team.agent':'engineer','team.chat':c.chat}};if(args[0]==='send'){sent.push(args.slice(1));return{ok:true};}return{text:'/model sonnet\nSet model to Sonnet 9.9 and saved as your default for new sessions'};};
+ assert.equal((await switchAgentModel(c,'engineer','sonnet',async()=>{})).applied,true);assert.deepEqual(sent,[['tclaude','/model sonnet']]);assert.equal(roster(c).find(a=>a.id==='engineer').model,'sonnet');
+});
 test('appointment preserves the selected engine; Claude model switches require a real CLI confirmation',async t=>{
  const {c}=fixture(t);const codex=appointAgent(c,'engineer');assert.equal(codex.provider,'codex');assert.equal(roster(c)[0].provider,'codex');assert.equal(roster(c)[0].model,undefined);
  saveRoster(c,roster(c).map(agent=>({...agent,provider:'claude'})));const claude=appointAgent(c,'engineer');assert.equal(claude.provider,'claude');assert.equal(roster(c)[0].model,'claude-opus-5-5');assert.equal(roster(c)[0].level,'manager');

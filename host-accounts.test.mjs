@@ -1,9 +1,9 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import path from 'node:path';import os from 'node:os';import http from 'node:http';import {randomUUID} from 'node:crypto';import {execFileSync} from 'node:child_process';import {fileURLToPath} from 'node:url';
-import {AI_TOOLS,installTool,installMissing,loginScript,localModels,miniMaxLauncher,toolPath} from './ai-tools.mjs';
+import {AI_TOOLS,installTool,installMissing,loginScript,localModels,miniMaxLauncher,toolPath,cliModels,modelArgs} from './ai-tools.mjs';
 import {hostAccounts,parseConnections} from './host-accounts.mjs';
 import {userMemory,remember,forget,setAutoMemory,userMemoryPrompt} from './user-memory.mjs';
 import {context,saveRoster,validateRoster,drainProject,captureReply} from './team-runtime.mjs';import {enqueueDirect,directReply} from './direct.mjs';
-import {parseTailscale} from './setup.mjs';import {createServer} from './web/server.mjs';import {localChoices} from './web/host-settings.mjs';
+import {parseTailscale} from './setup.mjs';import {createServer} from './web/server.mjs';import {localChoices,modelName,sameModel} from './web/host-settings.mjs';
 const temp=t=>{const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'workbench-host-')));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));return dir;};
 const program=(file,body)=>{fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,'#!/bin/sh\n'+body+'\n',{mode:0o755});return file;};
 
@@ -86,10 +86,10 @@ claude.ai Notion: https://mcp.notion.com/mcp - ✓ Connected`);
 test('account, service and memory routes need the owner, the page origin and its token',async t=>{
  const dir=temp(t),app=path.join(dir,'app'),calls=[];fs.mkdirSync(path.join(app,'web'),{recursive:true});
  const accounts={list:async()=>({accounts:[]}),connections:async()=>({services:[],others:[]}),install:name=>{calls.push(name);return{state:'installing'};},login:async()=>({opened:true})};
- const server=createServer({appHome:app,allowedLogin:'owner@example.test',origin:'https://unit.test',accounts,localServers:{ollama:'http://127.0.0.1:9',lmstudio:'http://127.0.0.1:9'},core:()=>{throw Error('none');}});
+ const server=createServer({appHome:app,allowedLogin:'owner@example.test',origin:'https://unit.test',accounts,localServers:{ollama:'http://127.0.0.1:9',lmstudio:'http://127.0.0.1:9'},cliModels:async()=>({state:'ready',models:[]}),core:()=>{throw Error('none');}});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
  const base='http://127.0.0.1:'+server.address().port+'/api/',who={'Tailscale-User-Login':'owner@example.test'};
- for(const route of ['accounts','connections','local-models','user-memory']){assert.equal((await fetch(base+route)).status,403,route);assert.equal((await fetch(base+route,{headers:who})).status,200,route);}
+ for(const route of ['accounts','connections','local-models','user-memory','models?provider=codex']){assert.equal((await fetch(base+route)).status,403,route);assert.equal((await fetch(base+route,{headers:who})).status,200,route);}
  const {csrfToken}=await(await fetch(base+'state',{headers:who})).json();
  const post=(route,body,extra)=>fetch(base+route,{method:'POST',headers:{...who,Origin:'https://unit.test','Content-Type':'application/json','X-Herdr-CSRF':csrfToken,...extra},body:JSON.stringify(body)});
  assert.equal((await post('accounts',{action:'install',name:'codex'},{'X-Herdr-CSRF':'wrong'})).status,403);
@@ -135,6 +135,30 @@ test('a local member never shares a terminal with the online Codex, in either di
  assert.deepEqual(launches()[1],[]);assert.equal(sends().at(-1),'tlocal2');
  directReply({...c,terminal:'tlocal2'},'好','turn-2');save({provider:'codex',local:{server:'lmstudio',model:'gemma'}});ask('又是內部資料');drain();
  assert.deepEqual(launches()[2],['--oss','--local-provider','lmstudio','-m','gemma']);assert.equal(sends().at(-1),'tlocal3');
+});
+test('each engine offers the models its own tool reports',async()=>{
+ const ask=(provider,text)=>cliModels(provider,{find:name=>'/bin/'+name,read:async()=>{if(text instanceof Error)throw text;return text;}});
+ assert.deepEqual((await ask('codex',JSON.stringify({models:[{slug:'b-2',display_name:'B 2',visibility:'list',priority:2},{slug:'secret',visibility:'hide',priority:0},{slug:'a-1',visibility:'list',priority:1},{slug:'--config=x',visibility:'list',priority:3}]}))).models,[{model:'a-1',label:'a-1'},{model:'b-2',label:'B 2'}]);
+ const plan=models=>JSON.stringify({providers:[{providerId:'minimax_oauth',kind:'minimax-oauth',enabled:true,active:true,models},{providerId:'custom_provider:mine',kind:'custom',enabled:true,active:false,models:[{modelId:'own',displayName:'Own'}]}]});
+ assert.deepEqual((await ask('minimax',plan([{modelId:'M9',displayName:'M9'}]))).models.map(m=>m.model),['minimax/M9','custom_provider:mine/own']);
+ assert((await ask('minimax',plan([]))).models.some(m=>m.model.startsWith('minimax/')));
+ assert.deepEqual((await ask('antigravity','Fetching available models...\n  gemini-x-high\n* gemini-x-low  (current)\n')).models.map(m=>m.model),['gemini-x-high','gemini-x-low']);
+ assert.equal((await ask('antigravity',Object.assign(Error('1'),{output:'Error: Please sign in to view available models.'}))).state,'login');
+ assert.equal((await ask('codex','not json')).state,'failed');assert.equal((await cliModels('codex',{find:()=>null})).state,'missing');
+ await assert.rejects(()=>cliModels('hc'));
+});
+test('a chosen model starts its own terminal, and choosing it again returns to it',t=>{
+ const {c,save,calls,ask,drain}=member(t,{provider:'codex'});
+ const launches=()=>calls.filter(a=>a[0]==='run').map(a=>a.slice(a.findIndex(x=>x.endsWith('herdr-team-codex'))+1)),last=()=>calls.filter(a=>a[0]==='send').at(-1)[1];
+ ask('一');drain();directReply({...c,terminal:'tlocal1'},'好','turn-1');
+ save({provider:'codex',model:'a-1'});ask('二');drain();assert.deepEqual(launches(),[[],['-m','a-1']]);assert.equal(last(),'tlocal2');
+ directReply({...c,terminal:'tlocal2'},'好','turn-2');save({provider:'codex'});ask('三');drain();assert.equal(last(),'tlocal1');assert.equal(launches().length,2);
+ for(const bad of [{provider:'codex',model:'--config=x'},{provider:'codex',model:'a b'},{provider:'claude',model:'a-1'},{provider:'codex',model:'a-1',local:{server:'ollama',model:'x'}}])assert.throws(()=>save(bad));
+ assert.deepEqual(modelArgs({provider:'minimax',model:'minimax/M9'}),['--model','minimax/M9']);assert.deepEqual(modelArgs({provider:'claude',model:'opus'}),[]);
+});
+test('model names read plainly, and a running model is matched to the chosen one',()=>{
+ assert.equal(modelName('claude-sonnet-4-5'),'Sonnet 4.5');assert.equal(modelName('minimax/M9'),'M9');
+ assert(sameModel('gemini-9-neon-high','Gemini 9 Neon'));assert(sameModel('sonnet','claude-sonnet-4-5'));assert(!sameModel('gpt-9.1','GPT-9.2'));assert(!sameModel('sonnet',undefined));
 });
 test('the turn in which a local model names its session is not shown as a reply',t=>{
  const {c,ask,drain,rows}=member(t,{provider:'codex',local:{server:'ollama',model:'qwen3:8b'}});ask('你好');drain();

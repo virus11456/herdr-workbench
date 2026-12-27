@@ -4,7 +4,7 @@ import {hookReplyContext,recoverClaudeReplies} from './reply-recovery.mjs';
 import {agentPolicyPrompt,networkPreapproved,reviewNewRole} from './agent-policy.mjs';
 import {projectMemoryPrompt,conversationHistoryPrompt} from './project-memory.mjs';
 import {userMemoryPrompt} from './user-memory.mjs';
-import {localModel} from './ai-tools.mjs';
+import {localModel,cliModel} from './ai-tools.mjs';
 import {saveProviderUsage} from './provider-usage.mjs';
 import {checklist,updateChecklist} from './checklist.mjs';
 import {advanceTeamwork} from './teamwork.mjs';
@@ -19,7 +19,8 @@ import { randomUUID, createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export const recoverable = new Set(['rate_limit', 'server_error', 'authentication_failed', 'oauth_org_not_allowed', 'account_on_hold', 'billing_error', 'model_not_found', 'cloud_credential_error']);
-export const claudeModels = {'claude-opus-5-5':'Opus 5.5', 'claude-fable-5-2':'Fable 5.2'};
+// A short name always means the newest version; Claude confirms with its full name.
+export const claudeModels = {opus:'Opus', sonnet:'Sonnet', haiku:'Haiku', fable:'Fable', 'claude-opus-5-5':'Opus 5.5', 'claude-fable-5-2':'Fable 5.2'};
 export const defaultRoster = () => [];
 export function coordinatorProfile(c) {return read(path.join(c.teamBase || path.join(c.cwd,'.herdr-team'),'coordinator.json')) || {name:'領頭羊'};}
 export function coordinatorProvider(c){return coordinatorProfile(c).provider==='codex'?'codex':'claude';}
@@ -58,7 +59,7 @@ export function validateRoster(value) {
     ids.add(a.id);
     if (!Object.hasOwn(workerTemplates,a.provider) || !['manager','worker'].includes(a.level)) throw new Error('代理引擎或職責無效。');
     const out={id:a.id,provider:a.provider,level:a.level};
-    if(a.model!==undefined){if(a.provider!=='claude'||!Object.hasOwn(claudeModels,a.model))throw Error('此代理模型選擇無效。');out.model=a.model;}
+    if(a.model!==undefined){if(a.local!==undefined||a.provider==='claude'&&!Object.hasOwn(claudeModels,a.model))throw Error('此代理模型選擇無效。');out.model=a.provider==='claude'?a.model:cliModel(a.provider,a.model);}
     // A local model still runs in Codex, pointed at a model server on this computer.
     if(a.local!==undefined){if(a.provider!=='codex')throw Error('本地模型設定無效。');out.local=localModel(a.local);}
     for (const [key,max] of [['name',40],['group',40],['brief',1000]]) {
@@ -124,19 +125,20 @@ function save(file, value) {
   fs.renameSync(tmp, file);
 }
 export function selectedModel(c) {
-  if(c.terminal)try{const id=c.run('hc',['get',c.terminal]).labels?.['team.agent'],agent=roster(c).find(a=>a.id===id);if(agent?.model)return agent.model;}catch{}
+  if(c.terminal)try{const id=c.run('hc',['get',c.terminal]).labels?.['team.agent'],agent=roster(c).find(a=>a.id===id);if(agent?.provider==='claude'&&agent.model)return agent.model;}catch{}
   const value = read(path.join(teamDir(c), 'model.json'));
-  return claudeModels[value?.model] ? value.model : 'claude-opus-5-5';
+  return Object.hasOwn(claudeModels,value?.model||'') ? value.model : 'claude-opus-5-5';
 }
 export async function switchAgentModel(c,agentId,model,pause=delay){
- if(!Object.hasOwn(claudeModels,model))throw Error('只能選擇 Opus 5.5 或 Fable 5.2。');
+ if(!Object.hasOwn(claudeModels,model))throw Error('不支援這個 Claude 模型。');
  const agents=roster(c),agent=agents.find(a=>a.id===agentId);if(!agent||agent.provider!=='claude')throw Error('只能為 Claude 代理選擇此模型。');
  const saveModel=()=>saveRoster(c,current=>{
   if(!current.some(a=>a.id===agentId&&a.provider==='claude'))throw Error('代理已移動或變更引擎。');
   return current.map(a=>a.id===agentId?{...a,model}:a);
  });
  const bindings=read(path.join(teamDir(c),'direct-bindings.json'))||{};let terminal;
- for(const [id,b]of Object.entries(bindings))if(b.agentId===agentId&&!b.retired){try{const t=directTerminal(c,id)?.t;if(t?.state==='live')terminal=t;}catch(error){if(!missingTerminal(error))throw error;}}
+ // Terminals this member used with another engine may still be open.
+ for(const [id,b]of Object.entries(bindings))if(b.agentId===agentId&&!b.retired&&(b.provider||'claude')==='claude'){try{const t=directTerminal(c,id)?.t;if(t?.state==='live')terminal=t;}catch(error){if(!missingTerminal(error))throw error;}}
  if(!terminal){saveModel();return{model,applied:false,message:'已保存，下一次開啟這位代理時使用 '+claudeModels[model]+'。'};}
  if(!['idle','done'].includes(terminal.status?.state)||!['claude','claude-code'].includes(terminal.status?.app))throw Error('代理尚未待命，請先處理登入、信任或目前工作。');
  c.run('hc',['send',terminal.address,`/model ${model}`]);let confirmed=false;
@@ -148,7 +150,7 @@ export async function switchAgentModel(c,agentId,model,pause=delay){
  throw Error('CLI 尚未確認模型切換成功，請查看主機終端；未標記套用成功。');
 }
 export async function switchModel(c, model, pause = delay) {
-  if (!Object.hasOwn(claudeModels, model)) throw new Error('只能選擇 Opus 5.5 或 Fable 5.2。');
+  if (!Object.hasOwn(claudeModels, model)) throw new Error('不支援這個 Claude 模型。');
   const file = path.join(teamDir(c), 'model.json');
   const control = read(path.join(teamDir(c), 'control.json'));
   const label = claudeModels[model];

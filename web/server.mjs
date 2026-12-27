@@ -9,7 +9,7 @@ import {codexQuotaRefresher,miniMaxQuotaRefresher,readQuotas} from '../provider-
 import {projectMemory,saveProjectMemory} from '../project-memory.mjs';
 import {userMemory,remember,forget,setAutoMemory} from '../user-memory.mjs';
 import {hostAccounts} from '../host-accounts.mjs';
-import {localModels} from '../ai-tools.mjs';
+import {localModels,cliModels} from '../ai-tools.mjs';
 import {createPushStore} from './push.mjs';
 import {artifactReferences,driveArtifactLink,readArtifact} from './artifacts.mjs';
 import {messageWithAttachments,uploadAttachment} from './attachments.mjs';
@@ -509,6 +509,7 @@ export function createServer(config) {
       if(req.method==='GET'&&route==='/api/accounts'){json(200,await accounts.list());return;}
       if(req.method==='GET'&&route==='/api/connections'){json(200,await accounts.connections());return;}
       if(req.method==='GET'&&route==='/api/local-models'){json(200,{servers:await localModels(config.localServers)});return;}
+      if(req.method==='GET'&&route==='/api/models'){json(200,await(config.cliModels||cliModels)(url.searchParams.get('provider')));return;}
       if(req.method==='GET'&&route==='/api/user-memory'){json(200,userMemory(home));return;}
       if(req.method==='GET'&&route==='/api/notifications-key'){json(200,{publicKey:push.publicKey()});return;}
       if(req.method==='GET'&&route==='/api/state'){

@@ -1,8 +1,8 @@
 // The AI command-line tools the workbench drives: where they live, how to get
-// a missing one from its vendor, and which local model servers are running.
+// a missing one from its vendor, and which online and local models they offer.
 // Anything already on this computer is left exactly as it is. Signing in is
 // always the owner's own step in the vendor's window; no credential is read.
-import fs from 'node:fs';import path from 'node:path';import os from 'node:os';import {spawn} from 'node:child_process';
+import fs from 'node:fs';import path from 'node:path';import os from 'node:os';import {spawn,execFile} from 'node:child_process';
 
 export const AI_TOOLS=[
  {name:'hc',label:'Herdr 核心',installer:'https://releases.herdr.dev/core/install.sh',shell:'/bin/sh',logins:[]},
@@ -97,7 +97,38 @@ export function localModel(value){
  return{server:value.server,model:value.model};
 }
 export const localKey=agent=>agent?.local?agent.local.server+'/'+agent.local.model:null;
-export const localArgs=agent=>agent?.local?['--oss','--local-provider',agent.local.server,'-m',agent.local.model]:[];
+
+// Claude switches models inside a running conversation. The other tools take
+// theirs at start, so a member's terminal belongs to the model it began with.
+const MODEL_FLAG={codex:'-m',minimax:'--model',antigravity:'--model'};
+export function cliModel(provider,value){
+ if(!Object.hasOwn(MODEL_FLAG,provider)||typeof value!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/.test(value))throw Error('此代理模型選擇無效。');
+ return value;
+}
+export const startModel=agent=>agent?.local?localKey(agent):Object.hasOwn(MODEL_FLAG,agent?.provider)&&agent.model||null;
+export const modelArgs=agent=>agent?.local?['--oss','--local-provider',agent.local.server,'-m',agent.local.model]:startModel(agent)?[MODEL_FLAG[agent.provider],agent.model]:[];
+// Shown only until MiniMax reports the list for the owner's own plan.
+const MINIMAX_MODELS=['MiniMax-M4','MiniMax-M3.1-Flash','MiniMax-M3','MiniMax-M2.7'];
+const modelReaders={
+ codex:{tool:'codex',args:['debug','models'],read:text=>JSON.parse(text).models.filter(item=>item.visibility==='list').sort((a,b)=>a.priority-b.priority).map(item=>({model:item.slug,label:item.display_name||item.slug}))},
+ minimax:{tool:'mcode',args:['provider','list','--json'],read:text=>{
+  const models=JSON.parse(text).providers.filter(item=>item.enabled&&(item.active||item.kind==='custom')).flatMap(item=>item.models.map(({modelId,displayName})=>({model:(item.kind==='custom'?item.providerId:'minimax')+'/'+modelId,label:displayName||modelId})));
+  return models.some(item=>item.model.startsWith('minimax/'))?models:[...MINIMAX_MODELS.map(name=>({model:'minimax/'+name,label:name})),...models];
+ }},
+ antigravity:{tool:'agy',args:['models'],read:text=>text.split('\n').flatMap(line=>{
+  const model=line.match(/^[\s*•>-]*([a-z][a-z0-9.]*(?:-[a-z0-9.]+)+)(?=\s|$)/)?.[1];return model?[{model,label:model}]:[];
+ })},
+};
+const output=(file,args)=>new Promise((resolve,reject)=>execFile(file,args,{encoding:'utf8',timeout:20_000,maxBuffer:8*1024*1024},(error,stdout,stderr)=>error?reject(Object.assign(error,{output:stdout+stderr})):resolve(stdout)));
+export async function cliModels(provider,{find=toolPath,read=output}={}){
+ if(!Object.hasOwn(modelReaders,provider))throw Error('不支援查詢這個引擎的模型。');
+ const {tool,args,read:parse}=modelReaders[provider],file=find(tool);
+ if(!file)return{state:'missing',models:[]};
+ try{
+  const seen=new Set(),models=parse(await read(file,args)).filter(item=>{try{cliModel(provider,item.model);}catch{return false;}return!seen.has(item.model)&&seen.add(item.model);}).slice(0,60);
+  return{state:models.length?'ready':'failed',models};
+ }catch(error){return{state:/sign in|log ?in/i.test(error.output||'')?'login':'failed',models:[]};}
+}
 async function ask(url,body){
  const response=await fetch(url,{signal:AbortSignal.timeout(2000),...(body?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}:{})});
  if(!response.ok)throw Object.assign(Error('HTTP '+response.status),{status:response.status});

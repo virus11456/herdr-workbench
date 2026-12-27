@@ -6,20 +6,19 @@ import {createMessageList} from './message-list.mjs';
 import {agentActivity,replyProgress} from './activity.mjs';
 import {blobLooks,createBlob} from './blob.mjs';
 import {createOutbox} from './outbox.mjs';
-import {mountHostSettings} from './host-settings.mjs';
+import {mountHostSettings,modelName,sameModel} from './host-settings.mjs';
 'use strict';
 const $=id=>document.getElementById(id);
 const UI_BUILD='20261227-client65';
 const legacyAgent='__coordinator__';
 const providers={claude:'Claude',codex:'Codex',minimax:'MiniMax',antigravity:'Google / Antigravity',local:'本地模型'};
 const providerName=value=>providers[value]||value||'代理';
-const modelNames={'claude-opus-5-5':'Opus 5.5','claude-fable-5-2':'Fable 5.2'};
-const modelName=model=>modelNames[model]||model;
+
 function modelLabel(agent,terminal,last){
  if(terminal?.modelObserved&&terminal.model)return modelName(terminal.model);
  if(agent.local)return '本地模型 · '+agent.local.model;
- const preferred=agent.provider==='claude'?(agent.model||'claude-opus-5-5'):null;
- if(preferred&&preferred!==last?.model)return '下次：'+modelName(preferred);
+ const preferred=agent.provider==='claude'?(agent.model||'claude-opus-5-5'):agent.model;
+ if(preferred&&!sameModel(preferred,last?.model))return '下次：'+modelName(preferred);
  if(last?.provider===agent.provider&&last.model)return '上次：'+modelName(last.model);
  return providerName(agent.provider);
 }
@@ -963,13 +962,11 @@ function editAgent(agent=null){
  for(const option of provider.options)option.hidden=option.disabled=coordinator&&!['claude','codex'].includes(option.value);
  provider.value=coordinator?(state.coordinatorProvider||'claude'):agent?.local?'local':agent?.provider||'codex';
  showLocalPicker();
- $('agent-model').value=(coordinator?state.coordinatorPreferredModel:agent?.model)||'claude-opus-5-5';
- $('agent-model-label').hidden=!agent||$('agent-provider').value!=='claude';
  $('agent-model-observed').hidden=!agent;
  $('agent-settings-help').hidden=!agent;
  $('agent-save').textContent=agent?'保存設定':'建立代理';
  const observed=coordinator?state.coordinatorModel:terminalFor(agent||{})?.model;
- $('agent-model-observed').textContent=provider.value==='local'?'':provider.value==='codex'?'Codex 使用主機 CLI 設定的模型。':observed?'最近確認模型：'+(modelNames[observed]||observed):'最近使用的模型會在引擎回覆後顯示。';
+ $('agent-model-observed').textContent=provider.value==='local'?'':observed?'最近確認模型：'+modelName(observed):'最近使用的模型會在引擎回覆後顯示。';
  $('agent-save-error').textContent='';
  $('appoint-agent').hidden=!agent||coordinator;$('appoint-agent').disabled=state.coordinatorAgentId===agent?.id;$('remove-agent').hidden=true;$('remove-agent').disabled=!!agent&&!!terminalFor(agent);$('agent-dialog').showModal();
 }
@@ -979,6 +976,10 @@ const hostSettings=mountHostSettings({$,el,api});
 function showLocalPicker(){
  const local=$('agent-provider').value==='local';$('agent-local-label').hidden=$('agent-local-help').hidden=!local;
  if(local)hostSettings.loadLocalPicker(editingAgent?.local);
+ // The shared coordinator can only choose a model while it runs on Claude.
+ const coordinator=editing==='__coordinator__',provider=$('agent-provider').value,shown=!local&&(!coordinator||provider==='claude');
+ $('agent-model-label').hidden=$('agent-model-help').hidden=!shown;
+ if(shown)hostSettings.loadModelPicker(provider,coordinator?state.coordinatorPreferredModel:!editingAgent?.local&&editingAgent?.provider===provider?editingAgent.model:'');
 }
 // A local model is a Codex member whose requests stay on this computer.
 const engineChoice=()=>$('agent-provider').value==='local'?{provider:'codex',local:hostSettings.pickedLocal()}:{provider:$('agent-provider').value};
@@ -995,9 +996,16 @@ async function saveAgent(remove=false){
   $('agent-dialog').close();notice(message);await refresh();return;
  }
  const a={id:editing||'agent-'+crypto.randomUUID().slice(0,12),name:$('agent-name').value.trim(),group:$('agent-group').value.trim(),brief:$('agent-brief').value.trim(),...engineChoice(),level:state.agents.find(a=>a.id===editing)?.level||'worker'};
- let modelMessage='';if(!remove&&a.provider==='claude'){a.model=editing?$('agent-model').value:'claude-opus-5-5';const old=state.agents.find(x=>x.id===a.id);if(old?.provider==='claude'&&a.model!==(old.model||'claude-opus-5-5')){const result=await api('agent-model',{agentId:a.id,model:a.model});modelMessage=result.message;await refresh();const current=state.agents.find(x=>x.id===a.id);if(!current||['name','group','brief','provider','level'].some(key=>(current[key]||'')!==(editingAgent[key]||'')))throw Error('模型已更新，但其他代理設定同時變動。請關閉後重新核對；未覆寫其他設定。');expectedRevision=state.rosterRevision;}}
+ let modelMessage='';if(!remove&&a.provider==='claude'){a.model=$('agent-model').value;const old=state.agents.find(x=>x.id===a.id);if(old?.provider==='claude'&&a.model!==(old.model||'claude-opus-5-5')){const result=await api('agent-model',{agentId:a.id,model:a.model});modelMessage=result.message;await refresh();const current=state.agents.find(x=>x.id===a.id);if(!current||['name','group','brief','provider','level'].some(key=>(current[key]||'')!==(editingAgent[key]||'')))throw Error('模型已更新，但其他代理設定同時變動。請關閉後重新核對；未覆寫其他設定。');expectedRevision=state.rosterRevision;}}
+ if(!remove&&a.provider!=='claude'&&!a.local&&$('agent-model').value){
+  a.model=$('agent-model').value;const old=state.agents.find(x=>x.id===a.id);
+  if(old&&old.model!==a.model)modelMessage='已保存。下一則訊息開始使用 '+modelName(a.model)+'，會帶著之前的對話重點。';
+ }
  const agents=remove?state.agents.filter(x=>x.id!==a.id):editing?state.agents.map(x=>x.id===a.id?a:x):[...state.agents,a];
- await api('roster',{agents,rosterRevision:expectedRevision});persistDraft();selectedAgent=remove?null:a.id;$('agent-dialog').close();notice(modelMessage||'代理設定已保存。');await refresh();restoreDraft();
+ await api('roster',{agents,rosterRevision:expectedRevision});
+ // A Claude terminal from before may still be open on its earlier model.
+ if(!remove&&a.provider==='claude'&&editing&&editingAgent.provider!=='claude')try{modelMessage=(await api('agent-model',{agentId:a.id,model:a.model})).message;}catch(error){modelMessage='設定已保存，但原本的 Claude 還沒換模型：'+error.message;}
+ persistDraft();selectedAgent=remove?null:a.id;$('agent-dialog').close();notice(modelMessage||'代理設定已保存。');await refresh();restoreDraft();
 }
 $('agent-form').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;$('agent-save-error').textContent='';try{await saveAgent();}catch(error){$('agent-save-error').textContent=error.message;}finally{b.disabled=false;}};
 $('remove-agent').onclick=async()=>{try{await saveAgent(true);}catch(e){notice(e.message);}};
@@ -1205,8 +1213,7 @@ $('retry-start').onclick=async()=>{const button=$('retry-start');button.disabled
 
 $('agent-provider').onchange=()=>{
  const provider=$('agent-provider').value;
- $('agent-model-label').hidden=!editing||provider!=='claude';
- $('agent-model-observed').textContent=provider==='codex'?'Codex 使用主機 CLI 設定的模型。':provider==='local'?'':'最近使用的模型會在引擎回覆後顯示。';
+ $('agent-model-observed').textContent=provider==='local'?'':'最近使用的模型會在引擎回覆後顯示。';
  showLocalPicker();
 };
 

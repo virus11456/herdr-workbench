@@ -7,7 +7,8 @@ import {wakeQueue} from './queue-wake.mjs';
 import {sendPeerMessages,peerReplied,groupReplied,teamworkPrompt} from './teamwork.mjs';
 import {projectMemoryPrompt,conversationHistoryPrompt} from './project-memory.mjs';
 import {userMemoryPrompt,remember,forget} from './user-memory.mjs';
-import {localKey,localArgs} from './ai-tools.mjs';
+import {startModel,modelArgs} from './ai-tools.mjs';
+const boundModel=b=>b.local||b.startModel||null;
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';import {randomUUID,createHash} from 'node:crypto';
 import {roster,saveRoster,validateRoster,validateMembership,coordinatorProfile,canCreateAgent,canProvisionForMessage,log,missingTerminal} from './team-runtime.mjs';
 const read=p=>{try{return JSON.parse(fs.readFileSync(p,'utf8'));}catch(e){if(e.code==='ENOENT')return null;throw e;}};
@@ -191,6 +192,7 @@ export function launchWorkerMember(c,spec,launch){return withRosterState(c,()=>{
  let agent=spec.agent&&members.find(a=>a.id===spec.agent.id);
  if(spec.agent&&(!agent||agent.provider!==spec.provider))throw Error('代理設定已變更，請重新取得名冊。');
  if(!agent){
+  if(spec.model!==undefined&&spec.provider!=='claude')throw Error('只有 Claude 能在建立時指定模型；其他引擎請由使用者在代理設定選擇。');
   [agent]=validateRoster([{id:'agent-'+randomUUID().replaceAll('-','').slice(0,24),name:spec.displayName??spec.name,brief:spec.brief??spec.task.slice(0,1000),provider:spec.provider,level:'worker',...(spec.model!==undefined?{model:spec.model}:{})}]);
   if(members.some(a=>a.name.normalize('NFKC').toLowerCase()===agent.name.normalize('NFKC').toLowerCase()))throw Error('專案已有同名代理，請指定 agentId 使用原成員。');
   // The same schema and member limit apply to manual and delegated creation.
@@ -640,7 +642,7 @@ function sendDirect(c){
   if(pendingRegistrations(c).some(r=>r.agentId===agent.id)){blocked={sent:0,reason:'registration_pending'};continue;}
   let changingEngine=false;
   for(const [id,b]of Object.entries(bindings)){
-   if(!b.legacyOwner||b.retired||b.agentId!==agent.id||b.provider===agent.provider&&(b.local||null)===localKey(agent))continue;
+   if(!b.legacyOwner||b.retired||b.agentId!==agent.id||b.provider===agent.provider&&boundModel(b)===startModel(agent))continue;
    let old;try{old=directTerminal(c,id)?.t;}catch(error){if(!missingTerminal(error))throw error;}
    if(old?.state==='live'){
     if(b.awaitingReply||b.ownerAwaitingReply||!['idle','done'].includes(old.status?.state)){blocked={sent:0,reason:'waiting_engine_switch',terminal:id};changingEngine=true;break;}
@@ -649,16 +651,16 @@ function sendDirect(c){
    b.retired=true;save(file,bindings);
   }
   if(changingEngine)continue;
-  let entry=Object.entries(bindings).find(([id,b])=>{if(b.retired||b.agentId!==agent.id||(b.local||null)!==localKey(agent))return false;try{const t=directTerminal(c,id)?.t;return t?.state==='live'&&(b.provider||({'claude-code':'claude',claude:'claude',codex:'codex',antigravity:'antigravity',minimax:'minimax',mcode:'minimax'}[t.status?.app])||agent.provider)===agent.provider;}catch{return false;}});
+  let entry=Object.entries(bindings).find(([id,b])=>{if(b.retired||b.agentId!==agent.id||boundModel(b)!==startModel(agent))return false;try{const t=directTerminal(c,id)?.t;return t?.state==='live'&&(b.provider||({'claude-code':'claude',claude:'claude',codex:'codex',antigravity:'antigravity',minimax:'minimax',mcode:'minimax'}[t.status?.app])||agent.provider)===agent.provider;}catch{return false;}});
   if(!entry){
-   const previous=Object.entries(bindings).filter(([,b])=>b.agentId===agent.id&&(!b.provider||b.provider===agent.provider)&&(b.local||null)===localKey(agent)&&!b.retired).at(-1);
+   const previous=Object.entries(bindings).filter(([,b])=>b.agentId===agent.id&&(!b.provider||b.provider===agent.provider)&&boundModel(b)===startModel(agent)&&!b.retired).at(-1);
    if(previous){
     let actual;try{actual=directTerminal(c,previous[0]);}catch(error){if(!missingTerminal(error))throw error;previous[1].retired=true;previous[1].retiredReason='terminal_missing';save(file,bindings);}
     if(actual?.t.state==='finished'&&!previous[1].delivered&&!previous[1].captureHash&&!previous[1].sessionEstablished){if(!previous[1].retryRequested){blocked={sent:0,reason:'startup_stopped',terminal:previous[0]};continue;}previous[1].retired=true;save(file,bindings);}
    }
-   const made=c.run('hc',['run','--bg','--no-parent','--cwd',c.cwd,'--name','direct-'+agent.id.slice(-12)+'-'+(c.chat||'legacy').slice(-6)+'-'+randomUUID().slice(0,4),'--label','team.direct=true','--label','team.chat='+(c.chat||'legacy'),'--label','team.agent='+agent.id,path.join(os.homedir(),'.local/bin','herdr-team-'+agent.provider),...localArgs(agent)]);
+   const made=c.run('hc',['run','--bg','--no-parent','--cwd',c.cwd,'--name','direct-'+agent.id.slice(-12)+'-'+(c.chat||'legacy').slice(-6)+'-'+randomUUID().slice(0,4),'--label','team.direct=true','--label','team.chat='+(c.chat||'legacy'),'--label','team.agent='+agent.id,path.join(os.homedir(),'.local/bin','herdr-team-'+agent.provider),...modelArgs(agent)]);
    const id=made.address||made.terminal;if(!/^t[a-z0-9]+$/.test(id||''))throw Error('Core did not return a real direct terminal.');
-   bindings[id]={agentId:agent.id,provider:agent.provider,...(agent.local?{local:localKey(agent)}:{}),chat:c.chat||'legacy',createdAt:Date.now()};save(file,bindings);return{sent:0,started:id};
+   bindings[id]={agentId:agent.id,provider:agent.provider,...(startModel(agent)?{[agent.local?'local':'startModel']:startModel(agent)}:{}),chat:c.chat||'legacy',createdAt:Date.now()};save(file,bindings);return{sent:0,started:id};
   }
   const [id]=entry,t=directTerminal(c,id).t;
   if(bindings[id].ownerAwaitingReply){blocked={sent:0,reason:'waiting_owner_task',terminal:id};continue;}

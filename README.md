@@ -10,6 +10,7 @@ v65 新增：
 
 - **一鍵安裝**：`Install.command` 先檢查電腦上已有的工具，已經有的跳過，只從各家官方網站下載缺少的（包含 Node.js），再逐一詢問要不要登入。
 - **AI 帳號**：在「設定」看 Claude、ChatGPT（Codex）、MiniMax、Google 的登入狀態，直接安裝或打開 Mac 的登入視窗。
+- **選擇模型**：每位成員都能在設定選單挑模型。Claude 可選最新版 Opus、Sonnet、Haiku、Fable；Codex、MiniMax、Google 的清單來自你電腦上的 CLI。
 - **本地模型**：成員可以改用這台電腦上 Ollama 或 LM Studio 的模型，不需要 ChatGPT 登入，也不花訂閱額度。
 - **連接服務**：Gmail、Google Drive、行事曆、GitHub、Vercel 等在 Claude 或 ChatGPT 帳號連一次，成員就能使用；設定頁顯示 Claude 目前的連線狀態。
 - **長期記憶**：成員會記住你的個性、公司、客戶與偏好，所有專案共用，可隨時修改、刪除或關閉。

@@ -3,6 +3,17 @@
 const accountText={missing:'還沒安裝',installing:'安裝中…',signed_in:'已登入',signed_out:'未登入',unknown:'已安裝，登入狀態讀不到',ready:'已安裝'};
 const serviceText={connected:'已連接',needs_login:'需要重新登入',failed:'連不上',none:'還沒連接'};
 const memoryKinds={me:'關於你',company:'公司',customer:'客戶',preference:'偏好與習慣',other:'其他'};
+const claudeChoices={opus:'Opus（最新版）',sonnet:'Sonnet（最新版，較省額度）',haiku:'Haiku（最新版，最快）',fable:'Fable（最新版）','claude-opus-5-5':'Opus 5.5','claude-fable-5-2':'Fable 5.2'};
+// Full Claude names read "Opus 5.5"; MiniMax names drop their service prefix.
+export function modelName(model){
+ const parts=String(model).match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/);
+ return claudeChoices[model]||(parts?parts[1][0].toUpperCase()+parts[1].slice(1)+' '+parts[2]+(parts[3]?'.'+parts[3]:''):String(model).replace(/^minimax\//,''));
+}
+// A tool shows "Gemini 4 Neon" for what it is told to start as "gemini-4-neon-high".
+export function sameModel(chosen,seen){
+ const plain=value=>modelName(value||'').toLowerCase().replace(/（.*/,'').replace(/[^a-z0-9.]/g,''),a=plain(chosen),b=plain(seen);
+ return!!a&&!!b&&(a.includes(b)||b.includes(a));
+}
 export function localChoices(servers){
  return servers.flatMap(({server,label,models})=>models.filter(item=>!item.cloud).map(({model,tools})=>({value:server+'|'+model,text:label+' · '+model+(tools===false?'（只能聊天，不會用工具）':'')})));
 }
@@ -71,6 +82,24 @@ export function mountHostSettings({$,el,api,confirmText=text=>globalThis.confirm
  };
  $('team-dialog').addEventListener('close',()=>{clearTimeout(timer);for(const id of ['accounts-section','connections-section','memory-section'])$(id).open=false;resetMemory();});
 
+ // What each signed-in tool says it offers. The saved choice is there at once,
+ // so saving before the list arrives never changes it.
+ let modelRequest=0;
+ async function loadModelPicker(provider,current){
+  const select=$('agent-model'),request=++modelRequest;
+  const show=choices=>{
+   const picked=select.value;select.replaceChildren(...choices.map(({model,label})=>{const option=el('option','',label);option.value=model;return option;}));
+   return picked;
+  };
+  if(provider==='claude'){show(Object.entries(claudeChoices).map(([model,label])=>({model,label})));select.value=current||'claude-opus-5-5';say('agent-model-help','「最新版」會自動跟著 Claude 更新。');return;}
+  const base=[{model:'',label:'自動（跟著這個 AI 自己的設定）'},...(current?[{model:current,label:modelName(current)}]:[])];
+  show(base);select.value=current||'';say('agent-model-help','正在查詢你可以用的模型…');
+  let found={state:'failed',models:[]};try{found=await api('models?provider='+encodeURIComponent(provider));}catch{}
+  if(request!==modelRequest)return;
+  const picked=show([base[0],...(current&&!found.models.some(item=>item.model===current)?[base[1]]:[]),...found.models]);select.value=picked;
+  say('agent-model-help',{ready:'能用哪些模型，看你的訂閱方案。換模型會開新的對話視窗，並帶上之前的重點。',missing:'這個 AI 還沒安裝，請到「設定 → AI 帳號」安裝。',login:'登入後才看得到模型，請到「設定 → AI 帳號」登入。',failed:'暫時查不到模型清單，先用自動即可。'}[found.state]);
+ }
+
  // The engine picker: a local model is chosen by name from what is running now.
  async function loadLocalPicker(current){
   const select=$('agent-local');say('agent-local-help','正在找這台電腦的模型…');
@@ -82,5 +111,5 @@ export function mountHostSettings({$,el,api,confirmText=text=>globalThis.confirm
   if(servers.length)say('agent-local-help',choices.length?'在這台電腦上執行，不花訂閱額度。記憶長度請在 Ollama 或 LM Studio 調到 64k 以上，太小會答非所問。':servers.map(localServerText).join('；')+'。');
  }
  const pickedLocal=()=>{const value=$('agent-local').value,at=value.indexOf('|');if(at<1)throw Error('請先打開 Ollama 或 LM Studio，並下載一個模型。');return{server:value.slice(0,at),model:value.slice(at+1)};};
- return{loadLocalPicker,pickedLocal};
+ return{loadLocalPicker,pickedLocal,loadModelPicker};
 }
