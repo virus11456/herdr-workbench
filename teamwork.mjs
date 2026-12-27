@@ -6,6 +6,7 @@ import fs from 'node:fs';import path from 'node:path';import {randomUUID} from '
 import {roster,log} from './team-runtime.mjs';
 import {chatScope,existingAgentScope,withWorkerState} from './direct.mjs';
 import {wakeQueue} from './queue-wake.mjs';
+import {markStep} from './workflow.mjs';import {finishRun} from './routines.mjs';
 const read=(p,fallback)=>{try{return JSON.parse(fs.readFileSync(p,'utf8'));}catch(e){if(e.code==='ENOENT')return fallback;throw e;}};
 const save=(p,v)=>{fs.mkdirSync(path.dirname(p),{recursive:true,mode:0o700});const tmp=p+'.'+randomUUID()+'.tmp';fs.writeFileSync(tmp,JSON.stringify(v),{mode:0o600});fs.renameSync(tmp,p);};
 const failure=(message,status=400)=>Object.assign(Error(message),{status});
@@ -39,7 +40,7 @@ export function sendPeerMessages(c,source,requests,origin){
  if(origin?.group)return{sent:0,errors:['群組裡請直接寫 @名字，不用另外傳訊息。']};
  const talk=loadTalk(c),thread=origin?.peer?.thread||randomUUID(),count=talk.threads[thread]?.count||0;
  const batch={id:randomUUID(),thread,from:source.id,chat:c.chat||'legacy',waiting:{},answers:[],createdAt:Date.now(),
-  parent:origin?.peer?.kind==='question'?{batch:origin.peer.batch}:origin?.peer?.parent||null};
+  parent:origin?.peer?.kind==='question'?{batch:origin.peer.batch}:origin?.peer?.parent||null,...(origin?.routine?{routine:origin.routine}:{})};
  const errors=[];let sent=0;
  for(const args of requests){
   try{
@@ -50,7 +51,7 @@ export function sendPeerMessages(c,source,requests,origin){
    if(count+sent>=MAX_THREAD_MESSAGES)throw Error(`這串討論已達 ${MAX_THREAD_MESSAGES} 則上限，先停下來等使用者決定。`);
    const scope=existingAgentScope(c,target.id),text=args.text.trim();
    const item=enqueue(scope,target.id,{text,peer:{kind:'question',thread,batch:batch.id,from:source.id}});
-   batch.waiting[target.id]={chat:scope.chat||'legacy',item};sent++;
+   batch.waiting[target.id]={chat:scope.chat||'legacy',item};sent++;markStep(c,source.id,target.id,'working');
    peerRow(c,source.id,source.id,target.id,text,{thread});
    peerRow(scope,target.id,source.id,target.id,text,{thread,messageId:item,delivery:'queued'});
   }catch(error){errors.push(error.message);}
@@ -64,14 +65,17 @@ function flush(c,talk,batch){
  const finished=!Object.keys(batch.waiting).length;if(finished)delete talk.batches[batch.id];
  // When the user stopped every colleague there is nothing to report back,
  // unless someone further up is still waiting on this member.
- if((!answers.some(a=>!a.closed)&&!batch.parent)||!roster(c).some(a=>a.id===batch.from))return;
+ if((!answers.some(a=>!a.closed)&&!batch.parent)||!roster(c).some(a=>a.id===batch.from)){
+  if(finished&&batch.routine)try{finishRun(c.appHome,batch.routine,{stopped:true,summary:'已停止'});}catch{}
+  return;
+ }
  const waiting=Object.keys(batch.waiting).map(id=>nameOf(c,id));
  const text=answers.map(a=>`【${nameOf(c,a.agentId)}】\n${a.text}`).join('\n\n').slice(0,11000)+(waiting.length?`\n\n（${waiting.join('、')} 還沒回覆，先用目前的內容。）`:'');
- enqueue(chatScope(c,batch.chat),batch.from,{text,peer:{kind:'answer',thread:batch.thread,batch:batch.id,parent:batch.parent}});
+ enqueue(chatScope(c,batch.chat),batch.from,{text,peer:{kind:'answer',thread:batch.thread,batch:batch.id,parent:batch.parent},...(batch.routine?{routine:batch.routine}:{})});
 }
 function settle(c,talk,batchId,agentId,text,closed=false){
  const batch=talk.batches[batchId];if(!batch?.waiting[agentId])return false;
- delete batch.waiting[agentId];batch.answers.push({agentId,text,closed});
+ delete batch.waiting[agentId];batch.answers.push({agentId,text,closed});markStep(c,batch.from,agentId,closed?'stopped':'done');
  peerRow(chatScope(c,batch.chat),batch.from,agentId,batch.from,text,{thread:batch.thread});
  if(!Object.keys(batch.waiting).length||batch.answers.some(a=>a.delivered))flush(c,talk,batch);
  return true;

@@ -18,7 +18,10 @@ import {messageWithAttachments,uploadAttachment} from './attachments.mjs';
 import {checklist} from '../checklist.mjs';
 import {tailLines} from '../jsonl.mjs';
 import {sidebarState,updateSidebar,rosterRevision,manageAgent,managementActive} from './agent-management.mjs';
-import {enqueueDirect,adoptWorkerChat,pendingRegistrations,decideSkillRequest,retryDirect,chatTaskControls,actOnChatTask,withRosterState} from '../direct.mjs';
+import {projectWork,projectCards,removeMethod,methods,publicMethod} from '../workflow.mjs';
+import {routines,changeRoutine,publicRoutine} from '../routines.mjs';
+import {wakeQueue} from '../queue-wake.mjs';
+import {answerDraft,enqueueDirect,adoptWorkerChat,pendingRegistrations,decideSkillRequest,retryDirect,chatTaskControls,actOnChatTask,withRosterState} from '../direct.mjs';
 import {publicGroups,groupById,groupOwner,saveGroup,removeGroup,postToGroup,stopGroup} from '../teamwork.mjs';
 import {validateDriveRoot,storageStatus,serviceAlive} from '../storage.mjs';
 import qrcode from 'qrcode-generator';
@@ -166,9 +169,10 @@ export function createServer(config) {
         }
         activity.set(owner,entry);
         const shown=latest.get(owner)||{at:0,replyAt:0};
-        if(row.kind!=='collaboration'&&time>=shown.at)Object.assign(shown,{at:time,kind:row.kind,text:previewText(row.text),agentId:row.agentId||null,from:row.from||null,to:row.to||null});
+        if(row.kind!=='collaboration'&&!row.quiet&&time>=shown.at)Object.assign(shown,{at:time,kind:row.kind,text:previewText(row.text),agentId:row.agentId||null,from:row.from||null,to:row.to||null});
         // An answer to a colleague is not news for the user; its conclusion is.
-        if(row.kind==='reply'&&row.peer!=='question')shown.replyAt=Math.max(shown.replyAt,time);
+        // Neither is scheduled work that found nothing worth mentioning.
+        if(row.kind==='reply'&&row.peer!=='question'&&!row.quiet){shown.replyAt=Math.max(shown.replyAt,time);shown.routine=!!row.routine;}
         latest.set(owner,shown);
       }
       summaries.set(file,{version,activity,latest,owners});
@@ -249,7 +253,8 @@ export function createServer(config) {
       const scope=chat.id==='legacy'?base:ctx(p.folder,null,undefined,chat.id);
       for(const [owner,line] of transcriptSummary(scope).latest){
         const known=latest.get(owner);
-        latest.set(owner,{...(known&&known.at>line.at?known:line),replyAt:Math.max(known?.replyAt||0,line.replyAt)});
+        const replied=known?.replyAt>line.replyAt?known:line;
+        latest.set(owner,{...(known&&known.at>line.at?known:line),replyAt:replied.replyAt,routine:replied.routine});
       }
     }
     return Object.fromEntries(owners.flatMap(owner=>{
@@ -326,14 +331,19 @@ export function createServer(config) {
   const observeWorkers=createWorkerObserver(core,scope=>transcript(scope).rows.map(r=>r.row));
   // What a phone should hear about, from every project at once. Replies come from
   // the saved transcripts; only terminals that are still running are asked.
+  // Unreadable cards leave the project itself usable.
+  const workOf=c=>{try{return projectWork(c);}catch{return{marks:{},needs:[]};}},cardsOf=c=>{try{return projectCards(c);}catch{return{plans:[],drafts:[],routines:[],methods:[]};}};
   async function notificationEvents(){
-    const replies=[],waiting=[],marks=readState();
+    const replies=[],waiting=[],drafts=[],marks=readState();
     let live;try{const result=await core(['ls','--json']);live=new Set((Array.isArray(result)?result:result.terminals||[]).map(t=>t.address));}catch{live=null;}
     for(const p of projects())try{
       const base=ctx(p.folder,null),owners=[...roster(base).map(a=>a.id),legacyAgent,...publicGroups(base).map(g=>groupOwner(g.id))],homeOf=conversationHomes(p);
-      // Someone looking at the page marks a reply as read within seconds.
-      for(const [owner,line] of Object.entries(previews(p,owners,marks)))if(line.unread&&Date.now()-line.replyAt>=8000)
-        replies.push({at:line.replyAt,project:p.id,chat:homeOf(owner)?.id,...(owner===legacyAgent?{}:{agent:owner})});
+      const asking=workOf(base).needs.filter(need=>need.type==='draft');
+      for(const need of asking)drafts.push({id:'draft:'+need.id,project:p.id,chat:need.chat,agent:need.agentId});
+      // Someone looking at the page marks a reply as read within seconds. A reply
+      // that came with something to approve is covered by that notification.
+      for(const [owner,line] of Object.entries(previews(p,owners,marks)))if(line.unread&&Date.now()-line.replyAt>=8000&&!asking.some(need=>need.agentId===owner&&Math.abs(need.at-line.replyAt)<10_000))
+        replies.push({at:line.replyAt,project:p.id,chat:homeOf(owner)?.id,...(line.routine?{routine:true}:{}),...(owner===legacyAgent?{}:{agent:owner})});
       if(live)for(const entry of p.chats){
         const c=ctx(p.folder,null,undefined,entry.id==='legacy'?null:entry.id),control=read(path.join(c.teamDir,'control.json')),bindings=read(path.join(c.teamDir,'direct-bindings.json'),{});
         if(live.has(control?.terminal))waiting.push({id:control.terminal,project:p.id,chat:entry.id,mine:t=>t.cwd===c.cwd&&!t.parent});
@@ -344,15 +354,29 @@ export function createServer(config) {
     const blocked=live&&(await Promise.all(waiting.map(async({mine,...item})=>{
       try{const t=await core(['get',item.id]);return t.state==='live'&&t.status?.state==='blocked'&&mine(t)?{...item,id:item.project+':'+item.chat+':'+item.id}:null;}catch{return null;}
     }))).filter(Boolean);
-    return{replies,blocked:blocked||null};
+    return{replies,drafts,blocked:blocked||null};
+  }
+  // Members in any project that stopped at a sign-in or permission question.
+  // Asking every terminal takes a moment, so the page gets the last known answer.
+  let blockedNow={at:0,items:[]};
+  function blockedElsewhere(){
+    if(Date.now()-blockedNow.at>15_000){
+      blockedNow.at=Date.now();
+      notificationEvents().then(({blocked})=>{
+        if(!blocked)return;
+        const changed=JSON.stringify(blocked)!==JSON.stringify(blockedNow.items);blockedNow={at:Date.now(),items:blocked};
+        if(changed)for(const stop of streams)stop.changed();
+      }).catch(()=>{});
+    }
+    return blockedNow.items;
   }
   // A link to a removed member or group opens the project instead of failing.
   const knownOwner=(c,owner)=>owner===legacyAgent||roster(c).some(a=>a.id===owner)||groupFor(c,owner)?owner:null;
   const lostTerminals=new Set();
   const state=async url=>{
     const accountQuotas=config.headless?readQuotas(home).filter(q=>!Object.hasOwn(quotaClis,q.provider)||quotaClis[q.provider]):[];
-    const list=projects(),marks=readState();const summary=list.map(p=>{
-      let profile={name:'領頭羊'},agents=[],available=true,sidebar=null,lastModels={},preferredModel=null,groups=[],lines={},homes={};
+    const list=projects(),marks=readState(),needs=[];const summary=list.map(p=>{
+      let profile={name:'領頭羊'},agents=[],available=true,sidebar=null,lastModels={},preferredModel=null,groups=[],lines={},homes={},work={};
       try{
         const lastChat=p.chats.at(-1)?.id;
         const c=ctx(p.folder,null),last=lastChat&&lastChat!=='legacy'?ctx(p.folder,null,undefined,lastChat):c;
@@ -361,21 +385,26 @@ export function createServer(config) {
         preferredModel=selectedModel(last);groups=publicGroups(c);
         const owners=[...agents.map(a=>a.id),legacyAgent,...groups.map(g=>groupOwner(g.id))],homeOf=conversationHomes(p);
         lines=previews(p,owners,marks);homes=Object.fromEntries(owners.map(owner=>[owner,homeOf(owner)?.id||null]));
+        const found=workOf(c);work=found.marks;
+        for(const need of found.needs)needs.push({...need,project:p.id});
+        for(const entry of p.chats)for(const ask of skillRequests({teamDir:entry.id==='legacy'?c.teamBase:path.join(c.teamBase,'conversations',entry.id)}))if(ask.status==='pending')needs.push({type:'skill',id:ask.id,project:p.id,chat:entry.id,agentId:ask.agentId,at:ask.createdAt||0,text:'想安裝 Skill：'+ask.spec.name});
       }catch{available=false;}
       return {id:p.id,name:p.name,category:p.category,coordinatorName:profile.name,coordinatorProvider:profile.provider||'claude',
         coordinatorPreferredModel:preferredModel,coordinatorAgentId:profile.agentId||null,
-        agentWorkspace:!!p.agentWorkspace||!!profile.agentId,agents,sidebar,groups,previews:lines,homes,lastModels,available,
+        agentWorkspace:!!p.agentWorkspace||!!profile.agentId,agents,sidebar,groups,previews:lines,homes,work,lastModels,available,
         chats:p.chats.map(c=>({id:c.id,title:c.title,createdAt:c.createdAt,topicFor:c.topicFor}))};
     });
+    for(const item of blockedElsewhere())needs.push({type:'blocked',id:item.id,project:item.project,chat:item.chat,agentId:item.agent||legacyAgent,at:0,text:'停在登入或權限確認，請到 Mac 上處理'});
+    needs.sort((a,b)=>b.at-a.at);
     const plans=list.flatMap(p=>{try{return[{id:p.id,candidates:workerCandidates(p,(folder,chat=null)=>ctx(folder,null,undefined,chat))}];}catch{return[];}});
     // Terminal lookups spawn a process each. Let these run beside the ones below.
     const observing=plans.some(p=>p.candidates.length)?observeWorkers(plans):Promise.resolve([]);observing.catch(()=>{});
     const addWorkers=async()=>{for(const observed of await observing){const project=summary.find(p=>p.id===observed.id);if(project)project.temporaryWorkers=observed.workers;}};
-    if(!list.length)return {...release,accountQuotas,projects:summary,agents:[],messages:[],terminals:[],csrfToken:csrf,host:os.hostname(),appOpen:config.headless?serviceAlive(home):false,backendMode:config.headless?'background':'desktop',drive:storageStatus(config)};
+    if(!list.length)return {...release,accountQuotas,needs,projects:summary,agents:[],messages:[],terminals:[],csrfToken:csrf,host:os.hostname(),appOpen:config.headless?serviceAlive(home):false,backendMode:config.headless?'background':'desktop',drive:storageStatus(config)};
     const choice=choose(url.searchParams.get('project'),url.searchParams.get('chat'),
       url.searchParams.get('latest')==='1',url.searchParams.get('agent'));
     const picked=summary.find(p=>p.id===choice.p.id);
-    if(picked&&!picked.available){await addWorkers();return{...release,accountQuotas,projects:summary,project:picked.id,chat:choice.chat,agents:[],messages:[],terminals:[],projectAvailable:false,coreError:'專案儲存位置未就緒，請檢查主機 Drive 登入或資料夾。',appOpen:config.headless?serviceAlive(home):false,backendMode:config.headless?'background':'desktop',drive:storageStatus(config),csrfToken:csrf,host:os.hostname()};}
+    if(picked&&!picked.available){await addWorkers();return{...release,accountQuotas,needs,projects:summary,project:picked.id,chat:choice.chat,agents:[],messages:[],terminals:[],projectAvailable:false,coreError:'專案儲存位置未就緒，請檢查主機 Drive 登入或資料夾。',appOpen:config.headless?serviceAlive(home):false,backendMode:config.headless?'background':'desktop',drive:storageStatus(config),csrfToken:csrf,host:os.hostname()};}
     const {p,chat,c}=selection(choice.p.id,choice.chat);
     const timeline=url.searchParams.get('timeline')==='1'?agentTimeline(p,c,chat,knownOwner(c,url.searchParams.get('agent')),null,url.searchParams.get('timelineRevision')):null;
     if(!timeline)for(const entry of picked.chats){
@@ -461,7 +490,7 @@ export function createServer(config) {
       write(modelFile(p),current);
     }catch{}
     const coordinatorView=terminalViews.find(t=>t.address===owner?.address);
-    return {...release,skillRequests:p.chats.flatMap(entry=>{const scope=entry.id===chat?c:ctx(p.folder,null,undefined,entry.id==='legacy'?null:entry.id);return skillRequests(scope).map(r=>({...r,chat:entry.id}));}),accountQuotas,projects:summary,project:p.id,chat,agents:roster(c),sidebar:sidebarState(c,!!p.agentWorkspace),groups:picked.groups,rosterRevision:rosterRevision(c),agentWorkspace:!!p.agentWorkspace||!!profile.agentId,coordinatorAgentId:profile.agentId||null,coordinatorName:profile.name,coordinatorProvider:profile.provider||(control?.role==='codex'?'codex':'claude'),agentCreationEnabled:c.privateState,registrationPendingAgents:pendingRegistrations(c).map(r=>r.agentId),coordinatorPreferredModel:selectedModel(c),coordinatorModel:coordinatorView?.model||null,pendingAgents,stoppedAgents,coordinatorReady:!!owner?.status?.app,coordinatorParked,startupUncertain:!!control?.launchPending||control?.phase==='startup_uncertain',startupStopped:coordinatorMissing||(owner?.state==='finished'&&!owner?.status?.app),checklist:taskList,collaborations:jobs.map(j=>publicJob(j,direct,chat)),projectCollaborations,messages,messagesRevision,usage:conversationUsage(messages,providerUsageRecords(c)),projectMemory:projectMemory(c),taskControls:chatTaskControls(c,messages,terminals,direct),control:control?{terminal:control.terminal,role:control.role,phase:control.phase}:null,
+    return {...release,skillRequests:p.chats.flatMap(entry=>{const scope=entry.id===chat?c:ctx(p.folder,null,undefined,entry.id==='legacy'?null:entry.id);return skillRequests(scope).map(r=>({...r,chat:entry.id}));}),accountQuotas,needs,cards:cardsOf(c),projects:summary,project:p.id,chat,agents:roster(c),sidebar:sidebarState(c,!!p.agentWorkspace),groups:picked.groups,rosterRevision:rosterRevision(c),agentWorkspace:!!p.agentWorkspace||!!profile.agentId,coordinatorAgentId:profile.agentId||null,coordinatorName:profile.name,coordinatorProvider:profile.provider||(control?.role==='codex'?'codex':'claude'),agentCreationEnabled:c.privateState,registrationPendingAgents:pendingRegistrations(c).map(r=>r.agentId),coordinatorPreferredModel:selectedModel(c),coordinatorModel:coordinatorView?.model||null,pendingAgents,stoppedAgents,coordinatorReady:!!owner?.status?.app,coordinatorParked,startupUncertain:!!control?.launchPending||control?.phase==='startup_uncertain',startupStopped:coordinatorMissing||(owner?.state==='finished'&&!owner?.status?.app),checklist:taskList,collaborations:jobs.map(j=>publicJob(j,direct,chat)),projectCollaborations,messages,messagesRevision,usage:conversationUsage(messages,providerUsageRecords(c)),projectMemory:projectMemory(c),taskControls:chatTaskControls(c,messages,terminals,direct),control:control?{terminal:control.terminal,role:control.role,phase:control.phase}:null,
       terminals:terminalViews,coreError,appOpen,backendMode:config.headless?'background':'desktop',drive:{...storageStatus(config),archive:archiveStatus(c)},csrfToken:csrf,host:os.hostname(),...(timeline?{timeline}:{})};
   };
   const contentTypes={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.webmanifest':'application/manifest+json'};
@@ -477,11 +506,11 @@ export function createServer(config) {
     try{return[{entry:other,scope:ctx(fs.realpathSync(other.folder),null)}];}catch{return[];}
   });
   function updateStamp(c,p){
-    const quiet=otherScopes(p).flatMap(({entry,scope})=>[path.join(scope.teamBase,'groups.json'),
+    const quiet=otherScopes(p).flatMap(({entry,scope})=>[...['groups.json','plans.json','drafts.json'].map(name=>path.join(scope.teamBase,name)),
       ...entry.chats.slice(-12).map(chat=>path.join(chat.id==='legacy'?scope.teamBase:path.join(scope.teamBase,'conversations',chat.id),'messages.jsonl'))]);
     const dirs=p.chats.map(entry=>entry.id==='legacy'?c.teamBase:path.join(c.teamBase,'conversations',entry.id));
-    const files=[path.join(home,'web/projects.json'),path.join(home,'service-status.json'),c.teamBase,path.join(c.teamBase,'conversations'),
-      ...['roster.json','coordinator.json','sidebar.json','checklist.json','project-memory.json','groups.json'].map(n=>path.join(c.teamBase,n)),
+    const files=[path.join(home,'web/projects.json'),path.join(home,'service-status.json'),path.join(home,'routines.json'),path.join(home,'methods.json'),c.teamBase,path.join(c.teamBase,'conversations'),
+      ...['roster.json','coordinator.json','sidebar.json','checklist.json','project-memory.json','groups.json','plans.json','drafts.json'].map(n=>path.join(c.teamBase,n)),
       ...dirs.flatMap(dir=>[dir,...['messages.jsonl','collaborations.json','agent-registrations.json','direct-bindings.json','control.json','model.json','skill-requests.json','direct-queue'].map(n=>path.join(dir,n))]),...quiet];
     const key=JSON.stringify(files),now=Date.now(),cached=updateStamps.get(key);
     if(cached&&now-cached.at<800)return cached.value;
@@ -511,10 +540,11 @@ export function createServer(config) {
     // Other projects only matter here for their last line and unread mark.
     for(const {scope} of otherScopes(p).slice(0,24)){
       if(!fs.existsSync(scope.teamBase))continue;
-      watch(scope.teamBase,{recursive:true},(_event,name)=>{if(/(?:^|[\\/])(?:messages\.jsonl|groups\.json)$/.test(String(name)))changed();});
+      watch(scope.teamBase,{recursive:true},(_event,name)=>{if(/(?:^|[\\/])(?:messages\.jsonl|(?:groups|plans|drafts)\.json)$/.test(String(name)))changed();});
     }
     watch(path.join(home,'web'),{},(_event,name)=>{if(name&&String(name).endsWith('.json')&&name!=='selection.json')changed();});
     watch(home,{},(_event,name)=>{
+      if(['routines.json','methods.json'].includes(String(name)))changed();
       if(String(name)!=='service-status.json')return;
       try{const service=read(path.join(home,'service-status.json'),{}),key=JSON.stringify([service.pid,service.stopped,service.results]);if(key!==lastService){lastService=key;changed();}}catch{}
     });
@@ -548,6 +578,10 @@ export function createServer(config) {
       if(req.method==='GET'&&route==='/api/local-models'){json(200,{servers:await localModels(config.localServers)});return;}
       if(req.method==='GET'&&route==='/api/models'){json(200,await(config.cliModels||cliModels)(url.searchParams.get('provider')));return;}
       if(req.method==='GET'&&route==='/api/user-memory'){json(200,userMemory(home));return;}
+      if(req.method==='GET'&&route==='/api/workflow'){
+        const names=new Map(projects().flatMap(p=>{try{const c=ctx(p.folder,null);return[[c.cwd,{project:p.name,members:new Map(roster(c).map(agent=>[agent.id,agent.name]))}]];}catch{return[];}}));
+        json(200,{routines:routines(home).filter(item=>['on','off'].includes(item.status)).map(item=>({...publicRoutine(item),project:names.get(item.folder)?.project||null,member:names.get(item.folder)?.members.get(item.agentId)||null})),methods:methods(home).map(publicMethod)});return;
+      }
       if(req.method==='GET'&&route==='/api/notifications-key'){json(200,{publicKey:push.publicKey()});return;}
       if(req.method==='GET'&&route==='/api/state'){
         refreshCodex();refreshMiniMax();
@@ -630,6 +664,14 @@ export function createServer(config) {
           else throw failure('不支援的記憶操作。');
           json(200,userMemory(home));return;
         }
+        if(route==='/api/method'){
+          if(data.action!=='remove')throw failure('不支援的操作。');
+          removeMethod(home,data.id);json(200,{methods:methods(home).map(publicMethod)});return;
+        }
+        if(route==='/api/routine'){
+          const item=changeRoutine(home,data);if(data.action==='run')wakeQueue(home);
+          json(200,{routine:publicRoutine(item)});return;
+        }
         if(route==='/api/storage'){
           if(!config.headless)throw failure('請先完成背景版安裝，再設定主機儲存位置。');
           let folder;try{folder=validateDriveRoot(data.folder);}catch(e){throw failure(e.message);}
@@ -658,6 +700,7 @@ export function createServer(config) {
           const t=await core(['get',data.terminal]);json(200,adoptWorkerChat(c,t));return;
         }
         if(route==='/api/skill-decision'){if(!data.project||!data.chat)throw failure('請指定 Skill 請求所在對話。');json(200,await whenUnlocked(c,c=>decideSkillRequest(c,data)));return;}
+        if(route==='/api/draft'){if(!data.project||!data.chat)throw failure('請指定內容所在的對話。');json(200,await whenUnlocked(c,c=>answerDraft(c,data)));return;}
         if(route==='/api/project-memory'){json(200,saveProjectMemory(c,data));return;}
         if(route==='/api/task-action'){
           if(!data.project||!data.chat)throw failure('請指定任務所在的專案與對話。');
@@ -752,7 +795,7 @@ export function createServer(config) {
         }
         throw failure('找不到操作。',404);
       }
-      if(req.method==='GET'&&['/','/index.html','/style.css','/app.js','/client.mjs','/format.mjs','/viewport.mjs','/activity.mjs','/message-list.mjs','/tasks.mjs','/blob.mjs','/outbox.mjs','/host-settings.mjs','/sheep.svg','/shepherd.svg','/manifest.webmanifest','/sw.js','/app-icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png'].includes(route)){
+      if(req.method==='GET'&&['/','/index.html','/style.css','/app.js','/client.mjs','/format.mjs','/viewport.mjs','/activity.mjs','/message-list.mjs','/tasks.mjs','/blob.mjs','/outbox.mjs','/host-settings.mjs','/cards.mjs','/sheep.svg','/shepherd.svg','/manifest.webmanifest','/sw.js','/app-icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png'].includes(route)){
         if(url.pathname==='/herdr'){res.writeHead(302,{Location:'/herdr/'});res.end();return;}
         const name=route==='/'?'index.html':route.slice(1);res.writeHead(200,{'Content-Type':contentTypes[path.extname(name)]});res.end(readStatic(path.join(root,name)));return;
       }

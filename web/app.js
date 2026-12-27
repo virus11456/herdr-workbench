@@ -7,9 +7,10 @@ import {agentActivity,replyProgress} from './activity.mjs';
 import {blobLooks,createBlob} from './blob.mjs';
 import {createOutbox} from './outbox.mjs';
 import {mountHostSettings,modelName,sameModel} from './host-settings.mjs';
+import {mountCards,workLine} from './cards.mjs';
 'use strict';
 const $=id=>document.getElementById(id);
-const UI_BUILD='20261227-client67',versionLabel=build=>'v'+(String(build).match(/client(\d+)$/)?.[1]||'?');
+const UI_BUILD='20261227-client68',versionLabel=build=>'v'+(String(build).match(/client(\d+)$/)?.[1]||'?');
 const legacyAgent='__coordinator__';
 const providers={claude:'Claude',codex:'Codex',minimax:'MiniMax',antigravity:'Google / Antigravity',local:'本地模型'};
 const providerName=value=>providers[value]||value||'代理';
@@ -354,13 +355,13 @@ function rememberView(){
 }
 // What is already known about a conversation before the host answers.
 function openingState(project,chat,agent){
- const shared={projects:state.projects,csrfToken:state.csrfToken,accountQuotas:state.accountQuotas,appOpen:state.appOpen,backendMode:state.backendMode,appVersion:state.appVersion,uiBuild:state.uiBuild,drive:state.drive,host:state.host};
+ const shared={projects:state.projects,csrfToken:state.csrfToken,accountQuotas:state.accountQuotas,appOpen:state.appOpen,backendMode:state.backendMode,appVersion:state.appVersion,uiBuild:state.uiBuild,drive:state.drive,host:state.host,needs:state.needs};
  const saved=recentViews.get(viewKey(project.id,agent));
  const roster={agents:project.agents,sidebar:project.sidebar||undefined,groups:project.groups||[],agentWorkspace:project.agentWorkspace,coordinatorAgentId:project.coordinatorAgentId,coordinatorName:project.coordinatorName,coordinatorProvider:project.coordinatorProvider,coordinatorPreferredModel:project.coordinatorPreferredModel};
  if(saved&&saved.chat===chat)return{...saved,...shared,...roster,provisional:true};
  if(state.project===project.id&&state.chat===chat)return{...state,timeline:saved?.timeline||null,provisional:true};
  return{...shared,...roster,project:project.id,chat,projectAvailable:project.available,terminals:[],messages:[],control:null,checklist:{items:[]},collaborations:[],
-  projectCollaborations:state.project===project.id?state.projectCollaborations:[],skillRequests:state.project===project.id?state.skillRequests:[],taskControls:{},pendingAgents:[],stoppedAgents:[],registrationPendingAgents:[],usage:[],
+  projectCollaborations:state.project===project.id?state.projectCollaborations:[],skillRequests:state.project===project.id?state.skillRequests:[],cards:state.project===project.id?state.cards:undefined,taskControls:{},pendingAgents:[],stoppedAgents:[],registrationPendingAgents:[],usage:[],
   timeline:saved?.timeline||null,provisional:true};
 }
 function switchAgent(id,focusDraft=true){switchChat(selection.project,selection.chat,id);if(focusDraft)$('draft').focus();}
@@ -458,7 +459,8 @@ function rowLine(project,owner,group){
   const activity=activityFor(agent,terminal);
   if(activity)return{text:activity==='starting'?'啟動中…':'正在處理…',tone:'busy'};
  }
- const line=project.previews?.[owner];
+ const line=project.previews?.[owner],work=!group&&workLine(project.work?.[owner],line);
+ if(work)return{...work,unread:!!line?.unread&&!(current&&owner===(selectedAgent||legacyAgent))};
  if(!line?.text)return{text:group?group.members.map(name).join('、'):'還沒開始聊',tone:''};
  const said=line.kind==='user'?'你：':line.kind==='peer'?(line.from===owner?'問 '+name(line.to):name(line.from))+'：':group&&line.agentId?name(line.agentId)+'：':'';
  return{text:said+line.text,tone:'',unread:!!line.unread&&!(current&&owner===(selectedAgent||legacyAgent))};
@@ -525,8 +527,29 @@ function updateNavNode(row,entry){
  const more=row.querySelector('.member-more');if(more){more.hidden=!entry.current;more.setAttribute('aria-label',entry.name+'的操作選單');}
 }
 const reconcileNav=createMessageList($('members'),{create:createNavNode,update:updateNavNode});
+// Everything that waits for the owner, from every project, above the chat list.
+let needsSnapshot='',needsOpen=false;
+function renderNeeds(){
+ const here=attentionItems(state).map(item=>({type:'blocked',id:item.id,project:state.project,agentId:item.agentId||legacyAgent,text:'停在登入或權限確認，請到 Mac 上處理'}));
+ const items=[...(state.needs||[]).filter(item=>state.provisional||item.type!=='blocked'||item.project!==state.project),...(state.provisional?[]:here)],key=JSON.stringify([items,needsOpen,state.projects.map(p=>[p.id,p.name,p.agents.map(a=>a.name)])]);
+ if(key===needsSnapshot)return;needsSnapshot=key;
+ const box=$('needs');box.hidden=!items.length;box.replaceChildren();if(!items.length)return;
+ box.append(el('h2','','需要你處理'));
+ for(const item of needsOpen?items:items.slice(0,3)){
+  const project=projectById(item.project),row=el('button','need');row.type='button';
+  row.append(el('strong','',project?.agents.find(a=>a.id===item.agentId)?.name||project?.coordinatorName||'領頭羊'),el('small','',item.text+(item.project!==selection.project&&project?'（'+project.name+'）':'')));
+  row.onclick=()=>openNeed(item);box.append(row);
+ }
+ if(items.length>3){const more=el('button','need-more',needsOpen?'收合':'還有 '+(items.length-3)+' 件');more.type='button';more.onclick=()=>{needsOpen=!needsOpen;renderNeeds();};box.append(more);}
+}
+async function openNeed(item){
+ await switchChat(item.project,null,item.agentId);
+ const card=$('messages').querySelector('[data-card="'+CSS.escape(item.id)+'"]');
+ if(card)card.scrollIntoView({block:'center'});else $('feed').scrollTop=item.type==='blocked'||item.type==='skill'?0:$('feed').scrollHeight;
+}
 function renderNav(){
  if(!state)return;
+ renderNeeds();
  const query=$('search').value.toLocaleLowerCase().trim(),entries=navEntries(query),key=JSON.stringify(entries.map(e=>e.signature));
  if(key===navSnapshot)return;navSnapshot=key;
  reconcileNav('nav',entries);
@@ -724,6 +747,7 @@ function updateMessageNode(row,entry,previous){
   row.querySelector('.peer-route').textContent=entry.role;row.querySelector('.peer-line').textContent=entry.text.replace(/\s+/g,' ');
   const body=formatMessage(document,entry.text),old=row.querySelector('.message-text');if(old)old.replaceWith(body);else row.append(body);return;
  }
+ if(entry.variant==='card'){row.className='message card';row.replaceChildren(cards.content(entry.m.card));return;}
  if(!previous||entry.variant!==previous.variant||entry.speaker!==previous.speaker){
   row.className='message '+entry.variant;row.replaceChildren();
   if(entry.speaker)row.append(avatar(entry.speaker));
@@ -765,6 +789,10 @@ function momentText(time){
  const date=new Date(time),day=new Date(date).setHours(0,0,0,0),days=Math.round((new Date().setHours(0,0,0,0)-day)/86400000);
  return(days===0?'今天':days===1?'昨天':date.toLocaleDateString('zh-TW',date.getFullYear()===new Date().getFullYear()?{month:'numeric',day:'numeric'}:undefined))+' '+clockText(time);
 }
+const cards=mountCards({$,el,api,avatar,momentText,memberName,getState:()=>state,refresh,askChange:text=>{
+ if(!$('draft').value.trim()){$('draft').value=text;persistDraft();}
+ updateSend();$('draft').focus();
+}});
 const reconcileMessages=createMessageList($('messages'),{create:createMessageNode,update:updateMessageNode});
 // Shown only when something needs attention; a healthy host stays quiet.
 function renderStatus(){
@@ -800,6 +828,7 @@ function messageEntries(messages,timeline){
  messages.forEach((m,index)=>{
   const key=m.timelineId||`${m.sourceChat||selection.chat}:${index}`;stamp(key,m.time);
   if(m.kind==='peer'){const role=memberName(m.from)+' → '+memberName(m.to);entries.push({key:'message:'+key,kind:'message',variant:'peer',m,role,text:m.text||'',signature:JSON.stringify([role,m.text])});return;}
+  if(m.kind==='card'&&cards.has(m.card)){entries.push({key:'message:'+key,kind:'message',variant:'card',m,signature:cards.signature(m.card)});return;}
   const user=m.role==='你',archive=m.sourceChat&&m.sourceChat!==selection.chat;
   const control=state.taskControls?.[m.messageId],delivery=deliveries[m.messageId]||m.delivery;
   const receiptLabel=user&&m.messageId&&!archive&&!group&&!state.provisional?(control==='cancelled'?'已取消':control==='stopped'?'已停止':delivery!=='sent'&&!replied.has(m.messageId)?'等待接收':null):null;
@@ -824,7 +853,9 @@ function render(){
  renderAttention();renderTasks();
  const owner=selectedAgent||legacyAgent,timeline=state.timeline?.agent===owner?state.timeline:null;
  const visible=timeline?mergeTimeline(olderMessages,timeline.messages||[]):currentGroup()||state.provisional?[]:(state.messages||[]).filter(m=>agent?m.direct&&(m.target||m.agentId)===agent.id:!m.direct);
- const messages=visible.filter(m=>m.kind!=='delivery'&&(details||m.kind!=='assignment'&&!isCollaborationReceipt(state,m)));
+ // Scheduled work that found nothing worth saying is one line on its card.
+ const quiet=new Set(visible.filter(m=>m.quiet).map(m=>m.replyTo));
+ const messages=visible.filter(m=>m.kind!=='delivery'&&(details||!m.quiet&&!(m.kind==='routine'&&quiet.has(m.messageId)))&&(details||m.kind!=='assignment'&&!isCollaborationReceipt(state,m)));
  $('earlier-messages').hidden=!(olderMessages.length?historyBefore:timeline?.before);
  const entries=messageEntries(messages,timeline),opening=state.provisional&&!timeline;
  $('welcome').hidden=entries.length>0||opening;

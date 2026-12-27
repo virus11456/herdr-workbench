@@ -4,7 +4,15 @@
 
 牧羊人的 AI 工作台。每個專案從一隻「領頭羊」開始，牠可以拆解目標、派工、收回報和驗收。你也能直接和 Claude、Codex、MiniMax 或 Google 個人版 Antigravity 代理聊天，交付任務或附檔。領頭羊可改名和設定模型，你也能任命其他代理協調。
 
-目前版本 **0.8.11-dev · v67**（介面版本 `20261227-client67`）。下載 [macOS 安裝檔（dmg）](downloads/herdr-workbench-0.8.11-dev-v67.dmg)，點兩下打開，再點兩下「安裝 Herdr」。Mac 若說無法驗證開發者，到「系統設定 → 隱私權與安全性」按「強制打開」；這個安裝檔沒有 Apple 開發者簽章。也可以下載 [zip](downloads/herdr-workbench-0.8.11-dev-v67.zip)（[SHA-256](downloads/herdr-workbench-0.8.11-dev-v67.zip.sha256)），解壓後開啟 `Install.command`。安裝包使用官方 CLI 依賴，驗證範圍見 [VALIDATION.md](VALIDATION.md)。
+目前版本 **0.8.11-dev · v68**（介面版本 `20261227-client68`）。下載 [macOS 安裝檔（dmg）](downloads/herdr-workbench-0.8.11-dev-v68.dmg)，點兩下打開，再點兩下「安裝 Herdr」。Mac 若說無法驗證開發者，到「系統設定 → 隱私權與安全性」按「強制打開」；這個安裝檔沒有 Apple 開發者簽章。也可以下載 [zip](downloads/herdr-workbench-0.8.11-dev-v68.zip)（[SHA-256](downloads/herdr-workbench-0.8.11-dev-v68.zip.sha256)），解壓後開啟 `Install.command`。安裝包使用官方 CLI 依賴，驗證範圍見 [VALIDATION.md](VALIDATION.md)。
+
+v68 新增：
+
+- **分工卡**：領頭羊安排工作時，對話裡會有一張卡，看得到每一步由誰負責、做到哪裡。狀態只依實際的派工和回覆更新。
+- **按送出才寄**：寄信、邀請、發布、刪除之前，成員把完整內容做成卡片，你按「送出」「我要改」或「不要寄」。這是成員必須遵守的規則，各家 AI 自己的權限確認仍然有效，但不是系統硬性攔截。
+- **需要你處理**：所有專案裡等你決定的事，集中在側欄最上面。
+- **定時工作**：直接說「每天早上九點幫我看信箱，重要的才跟我說」。可以隨時暫停、改時間、現在做一次，也看得到前幾次的結果。Mac 要開著才會做；最短一小時一次，最多 12 個、一天合計 48 次，連續三次沒做成會自己暫停。
+- **建議與記住的做法**：成員發現你常交代同一件事時，可以建議固定做，由你決定；做得好的方法說一聲「記下來」，所有成員都能照著做。
 
 v67 新增：
 

@@ -1,7 +1,7 @@
 {
-  "client": 67,
+  "client": 68,
   "version": "0.8.11-dev",
-  "file": "herdr-workbench-0.8.11-dev-v67.zip",
-  "sha256": "98fa914c1e356faddcd8ed2afdb1a7304f93ed51be7c344a5672b91c5d538756",
-  "notes": ["可以在設定裡一鍵更新，或打開自動更新", "可以讓 Mac 保持喚醒", "成員回覆時通知，每台裝置開一次就好"]
+  "file": "herdr-workbench-0.8.11-dev-v68.zip",
+  "sha256": "3020e6f7ee126ff9168749cfb3d8a03322312f27ed81613e248ad4042bd69310",
+  "notes": ["交辦後看得到每一步由誰負責", "信要你按「送出」才寄，等你決定的事集中在最上面", "用說的就能設定定時工作，也能記住做法"]
 }
