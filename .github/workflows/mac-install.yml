@@ -3,7 +3,7 @@ name: Fresh Mac install
 # from the vendors, signs in to nothing and starts no agent.
 on:
   pull_request:
-    paths: [Install.command, setup.mjs, ai-tools.mjs, host-accounts.mjs, agent-status.mjs, .github/workflows/mac-install.yml]
+    paths: [Install.command, setup.mjs, package.json, package-lock.json, ai-tools.mjs, host-accounts.mjs, agent-status.mjs, .github/workflows/mac-install.yml]
 permissions:
   contents: read
 jobs:
@@ -24,6 +24,7 @@ jobs:
             -re {下載官方版本嗎} { send "y\r"; exp_continue }
             -re {要現在安裝這} { send "y\r"; exp_continue }
             -re {備份並安裝} { send "y\r"; exp_continue }
+            -re {要接通網址} { send "y\r"; exp_continue }
             -re {現在登入[^\r\n]*嗎} { send "n\r"; exp_continue }
             timeout { exit 90 }
             eof
@@ -31,7 +32,10 @@ jobs:
           exit [lindex [wait] 3]
           EXP
       - name: Install on a computer that has nothing
-        run: LANG=en_US.UTF-8 expect "$RUNNER_TEMP/install.exp" | tee "$RUNNER_TEMP/first.log"
+        run: |
+          LANG=en_US.UTF-8 expect "$RUNNER_TEMP/install.exp" | tee "$RUNNER_TEMP/first.log"
+          grep -q 'https://ci.example.ts.net/herdr/' "$RUNNER_TEMP/first.log"
+          grep -q '讀不到 Tailscale' "$RUNNER_TEMP/first.log"
         shell: bash -o pipefail -e {0}
       - name: Every tool runs from the shared folder and the service answers
         run: |
@@ -39,10 +43,24 @@ jobs:
           "$HOME/.local/bin/mcode" --version
           for n in 1 2 3 4 5 6 7 8 9 10; do curl -fs -H 'Tailscale-User-Login: ci@example.test' http://127.0.0.1:48724/api/accounts > accounts.json && break; sleep 2; done
           cat accounts.json
+          curl -fs -H 'Tailscale-User-Login: ci@example.test' http://127.0.0.1:48724/api/address | grep -q 'https://ci.example.ts.net/herdr/'
           "$HOME/.local/node/bin/node" -e 'const {accounts}=JSON.parse(require("fs").readFileSync("accounts.json"));if(accounts.length!==4||accounts.some(a=>["missing","installing"].includes(a.state)))process.exit(1)'
-      - name: A second run skips everything already there
+      - name: Stand in for a signed-in Tailscale, which this Mac cannot have
+        run: |
+          cat > "$HOME/.local/bin/tailscale" <<'CLI'
+          #!/bin/sh
+          case "$*" in
+            "status --json") echo '{"Self":{"DNSName":"ci.example.ts.net.","UserID":1},"User":{"1":{"LoginName":"ci@example.test"}}}';;
+            "serve status --json") echo '{}';;
+            *) echo "$*" >> "$HOME/tailscale.log";;
+          esac
+          CLI
+          chmod +x "$HOME/.local/bin/tailscale"
+      - name: A second run skips everything already there and connects the address
         run: |
           LANG=en_US.UTF-8 expect "$RUNNER_TEMP/install.exp" | tee "$RUNNER_TEMP/second.log"
           test "$(grep -c '已經有了，跳過' "$RUNNER_TEMP/second.log")" = 5
           ! grep -q '正在安裝\|正在下載' "$RUNNER_TEMP/second.log"
+          test "$(cat "$HOME/tailscale.log")" = 'serve --bg --set-path=/herdr http://127.0.0.1:48724'
+          grep -q '網址還沒有回應' "$RUNNER_TEMP/second.log"
         shell: bash -o pipefail -e {0}

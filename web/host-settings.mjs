@@ -71,6 +71,20 @@ export function mountHostSettings({$,el,api,confirmText=text=>globalThis.confirm
  }
  async function loadMemory(){try{showMemory(await api('user-memory'));}catch(error){say('memory-result',error.message);}}
 
+ // A phone cannot scan its own screen, so it only gets the address.
+ async function showAddress(){
+  if(!$('address-card').hidden)return;
+  let address;try{address=await api('address');}catch{return;}
+  const {url,size,path}=address,phone=globalThis.matchMedia('(pointer:coarse)').matches;
+  $('address-url').textContent=url;$('address-how').textContent=phone?'在那台裝置的瀏覽器貼上網址':'用手機相機掃 QR code，或貼上網址';
+  if(!phone){
+   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),squares=document.createElementNS(svg.namespaceURI,'path');
+   svg.setAttribute('viewBox',`-4 -4 ${size+8} ${size+8}`);svg.setAttribute('role','img');svg.setAttribute('aria-label','Herdr 網址的 QR code');svg.setAttribute('shape-rendering','crispEdges');squares.setAttribute('d',path);svg.append(squares);$('address-qr').replaceChildren(svg);
+  }
+  $('address-copy').onclick=async()=>{try{await navigator.clipboard.writeText(url);say('address-copy','已複製');}catch{say('address-copy','請長按上面的網址複製');}setTimeout(()=>say('address-copy','複製網址'),2500);};
+  $('address-card').hidden=false;
+ }
+ $('manage-team').addEventListener('click',showAddress);
  for(const [id,load]of [['accounts-section',loadAccounts],['connections-section',loadConnections],['memory-section',loadMemory]])
   $(id).addEventListener('toggle',()=>{if($(id).open)load();else if(id==='accounts-section')clearTimeout(timer);});
  $('account-refresh').onclick=()=>{say('account-result','');loadAccounts();};

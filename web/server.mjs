@@ -19,6 +19,7 @@ import {sidebarState,updateSidebar,rosterRevision,manageAgent,managementActive} 
 import {enqueueDirect,adoptWorkerChat,pendingRegistrations,decideSkillRequest,retryDirect,chatTaskControls,actOnChatTask,withRosterState} from '../direct.mjs';
 import {publicGroups,groupById,groupOwner,saveGroup,removeGroup,postToGroup,stopGroup} from '../teamwork.mjs';
 import {validateDriveRoot,storageStatus,serviceAlive} from '../storage.mjs';
+import qrcode from 'qrcode-generator';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -35,6 +36,13 @@ const read=(file,fallback=null)=>{try{return JSON.parse(fs.readFileSync(file,'ut
 const write=(file,value)=>{fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});const tmp=file+'.'+randomUUID()+'.tmp';fs.writeFileSync(tmp,JSON.stringify(value,null,2)+'\n',{mode:0o600});fs.renameSync(tmp,file);};
 const release={uiBuild:fs.readFileSync(path.join(root,'index.html'),'utf8').match(/app\.js\?v=([a-z0-9-]+)/)?.[1]??null,appVersion:read(new URL('../package.json',import.meta.url))?.version??null};
 const projectId=folder=>createHash('sha256').update(folder).digest('hex').slice(0,20);
+// The page address as text and as the dark squares of a QR code.
+export function pageAddress(origin){
+  const url=origin+'/herdr/',code=qrcode(0,'M');code.addData(url);code.make();
+  const size=code.getModuleCount();let path='';
+  for(let y=0;y<size;y++)for(let x=0;x<size;x++)if(code.isDark(y,x))path+=`M${x} ${y}h1v1h-1z`;
+  return {url,size,path};
+}
 const failure=(message,status=400)=>Object.assign(new Error(message),{status});
 // Small static assets used to be re-read from disk on every request. Cache
 // their bytes keyed by each file's stat version, so an on-disk change (for
@@ -506,6 +514,7 @@ export function createServer(config) {
         if(!project||!chat)throw failure('缺少即時更新的專案或對話。');
         const {c,p}=selection(project,chat);watchUpdates(res,c,p);return;
       }
+      if(req.method==='GET'&&route==='/api/address'){json(200,pageAddress(config.origin));return;}
       if(req.method==='GET'&&route==='/api/accounts'){json(200,await accounts.list());return;}
       if(req.method==='GET'&&route==='/api/connections'){json(200,await accounts.connections());return;}
       if(req.method==='GET'&&route==='/api/local-models'){json(200,{servers:await localModels(config.localServers)});return;}
