@@ -1,7 +1,7 @@
 {
-  "client": 69,
+  "client": 70,
   "version": "0.8.11-dev",
-  "file": "herdr-workbench-0.8.11-dev-v69.zip",
-  "sha256": "7c43af6b63620fd7642669f1ffe06393f88048a11783f949e7e7f0122d3b7341",
-  "notes": ["健康檢查：哪裡有問題、怎麼修，一頁看完", "沒按同意就不能寄信、分享、發布或刪除，內容不同也會擋下", "放大鏡也能找說過的話，點一下就跳到那一句"]
+  "file": "herdr-workbench-0.8.11-dev-v70.zip",
+  "sha256": "18560df7e8d85799e8fe2b2160bfbfe07545ffefcc27d18dd68f6ce6deb4d363",
+  "notes": ["左邊清單會寫出每位成員用的模型", "換了模型，名字旁邊也會跟著變"]
 }
