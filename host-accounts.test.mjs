@@ -3,7 +3,7 @@ import {AI_TOOLS,installTool,installMissing,loginScript,localModels,miniMaxLaunc
 import {hostAccounts,parseConnections} from './host-accounts.mjs';
 import {userMemory,remember,forget,setAutoMemory,userMemoryPrompt} from './user-memory.mjs';
 import {context,saveRoster,validateRoster,drainProject,captureReply} from './team-runtime.mjs';import {enqueueDirect,directReply} from './direct.mjs';
-import {parseTailscale,serveState,connectAddress} from './setup.mjs';import {createServer,pageAddress} from './web/server.mjs';import {localChoices,modelName,sameModel} from './web/host-settings.mjs';
+import {parseTailscale,serveState,connectAddress} from './setup.mjs';import {createServer,pageAddress} from './web/server.mjs';import {localChoices,modelName,sameModel,shortModel} from './web/host-settings.mjs';
 const temp=t=>{const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'workbench-host-')));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));return dir;};
 const program=(file,body)=>{fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,'#!/bin/sh\n'+body+'\n',{mode:0o755});return file;};
 
@@ -191,7 +191,8 @@ test('a chosen model starts its own terminal, and choosing it again returns to i
  assert.deepEqual(modelArgs({provider:'minimax',model:'minimax/M9'}),['--model','minimax/M9']);assert.deepEqual(modelArgs({provider:'claude',model:'opus'}),[]);
 });
 test('model names read plainly, and a running model is matched to the chosen one',()=>{
- assert.equal(modelName('claude-sonnet-4-5'),'Sonnet 4.5');assert.equal(modelName('minimax/M9'),'M9');
+ assert.equal(modelName('claude-sonnet-4-5'),'Sonnet 4.5');assert.equal(modelName('minimax/M9'),'M9');assert.equal(modelName('gpt-5.6-codex'),'GPT-5.6-codex');
+ for(const [label,short] of [['下次：Opus（最新版）','Opus'],['上次：GPT-5.6','GPT-5.6'],['本地模型 · qwen3:14b','qwen3:14b'],['Google / Antigravity','Google'],['Codex','Codex'],['Gemini 4 Neon (High)','Gemini 4 Neon']])assert.equal(shortModel(label),short);
  assert(sameModel('gemini-9-neon-high','Gemini 9 Neon'));assert(sameModel('sonnet','claude-sonnet-4-5'));assert(!sameModel('gpt-9.1','GPT-9.2'));assert(!sameModel('sonnet',undefined));
 });
 test('the turn in which a local model names its session is not shown as a reply',t=>{

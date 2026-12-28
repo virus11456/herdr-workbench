@@ -7,7 +7,11 @@ const claudeChoices={opus:'Opus（最新版）',sonnet:'Sonnet（最新版，較
 // Full Claude names read "Opus 5.5"; MiniMax names drop their service prefix.
 export function modelName(model){
  const parts=String(model).match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/);
- return claudeChoices[model]||(parts?parts[1][0].toUpperCase()+parts[1].slice(1)+' '+parts[2]+(parts[3]?'.'+parts[3]:''):String(model).replace(/^minimax\//,''));
+ return claudeChoices[model]||(parts?parts[1][0].toUpperCase()+parts[1].slice(1)+' '+parts[2]+(parts[3]?'.'+parts[3]:''):String(model).replace(/^minimax\//,'').replace(/^gpt-/,'GPT-'));
+}
+// Beside a name in the chat list there is room for the name of the model only.
+export function shortModel(label){
+ return label.replace(/^(?:下次|上次)：|^本地模型 · /,'').replace(/\s*[（(].*/,'').split(' / ')[0];
 }
 // A tool shows "Gemini 4 Neon" for what it is told to start as "gemini-4-neon-high".
 export function sameModel(chosen,seen){
