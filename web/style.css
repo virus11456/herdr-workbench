@@ -98,9 +98,11 @@ html.keyboard-open aside{top:var(--keyboard-top,0px);bottom:auto;height:var(--ke
  .compose-wrap{padding-bottom:24px}
 }
 @supports (-webkit-touch-callout:none){
+ /* The header is part of the page and moves with it; only a small gap is
+    needed below the status bar of a page opened from the home screen. */
  @media (display-mode:standalone) and (max-width:767px) and (orientation:portrait){
-  main{padding-top:80px}
-  header{position:fixed;top:var(--keyboard-top,0px);left:0;right:0;z-index:2;height:80px;padding:24px 12px 0;background:var(--bg)}
+  main{padding-top:10px}
+  html.keyboard-open main{padding-top:0}
  }
 }
 

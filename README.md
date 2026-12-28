@@ -4,7 +4,9 @@
 
 牧羊人的 AI 工作台。每個專案從一隻「領頭羊」開始，牠可以拆解目標、派工、收回報和驗收。你也能直接和 Claude、Codex、MiniMax 或 Google 個人版 Antigravity 代理聊天，交付任務或附檔。領頭羊可改名和設定模型，你也能任命其他代理協調。
 
-目前版本 **0.8.11-dev · v70**（介面版本 `20261228-client70`）。下載 [macOS 安裝檔（dmg）](downloads/herdr-workbench-0.8.11-dev-v70.dmg)，點兩下打開，再點兩下「安裝 Herdr」。Mac 若說無法驗證開發者，到「系統設定 → 隱私權與安全性」按「強制打開」；這個安裝檔沒有 Apple 開發者簽章。也可以下載 [zip](downloads/herdr-workbench-0.8.11-dev-v70.zip)（[SHA-256](downloads/herdr-workbench-0.8.11-dev-v70.zip.sha256)），解壓後開啟 `Install.command`。安裝包使用官方 CLI 依賴，驗證範圍見 [VALIDATION.md](VALIDATION.md)。
+目前版本 **0.8.11-dev · v71**（介面版本 `20261228-client71`）。下載 [macOS 安裝檔（dmg，v70）](downloads/herdr-workbench-0.8.11-dev-v70.dmg)（裝好後在「設定」按「立即更新」就是 v71），點兩下打開，再點兩下「安裝 Herdr」。Mac 若說無法驗證開發者，到「系統設定 → 隱私權與安全性」按「強制打開」；這個安裝檔沒有 Apple 開發者簽章。也可以下載 [zip](downloads/herdr-workbench-0.8.11-dev-v71.zip)（[SHA-256](downloads/herdr-workbench-0.8.11-dev-v71.zip.sha256)），解壓後開啟 `Install.command`。安裝包使用官方 CLI 依賴，驗證範圍見 [VALIDATION.md](VALIDATION.md)。
+
+v71 修正：iPhone 從主畫面打開時，最上面不再多出一大塊空白；打字時標題也不會跑到畫面中間。
 
 v70 新增：
 

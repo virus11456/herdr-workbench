@@ -12,7 +12,7 @@ import {mountHealth} from './health.mjs';
 import {mountSearch} from './search.mjs';
 'use strict';
 const $=id=>document.getElementById(id);
-const UI_BUILD='20261228-client70',versionLabel=build=>'v'+(String(build).match(/client(\d+)$/)?.[1]||'?');
+const UI_BUILD='20261228-client71',versionLabel=build=>'v'+(String(build).match(/client(\d+)$/)?.[1]||'?');
 const legacyAgent='__coordinator__';
 const providers={claude:'Claude',codex:'Codex',minimax:'MiniMax',antigravity:'Google / Antigravity',local:'本地模型'};
 const providerName=value=>providers[value]||value||'代理';

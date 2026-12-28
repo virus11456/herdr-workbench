@@ -1,7 +1,7 @@
 {
-  "client": 70,
+  "client": 71,
   "version": "0.8.11-dev",
-  "file": "herdr-workbench-0.8.11-dev-v70.zip",
-  "sha256": "18560df7e8d85799e8fe2b2160bfbfe07545ffefcc27d18dd68f6ce6deb4d363",
-  "notes": ["左邊清單會寫出每位成員用的模型", "換了模型，名字旁邊也會跟著變"]
+  "file": "herdr-workbench-0.8.11-dev-v71.zip",
+  "sha256": "3b2cc62911e94139a3b8784248bbcab3e331b2d7f4a21f8ada258678c01e6789",
+  "notes": ["修好 iPhone 最上面多出來的一大塊空白", "手機打字時，標題會留在最上面"]
 }
