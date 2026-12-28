@@ -6,13 +6,13 @@ import {createMessageList} from './message-list.mjs';
 import {agentActivity,replyProgress} from './activity.mjs';
 import {blobLooks,createBlob} from './blob.mjs';
 import {createOutbox} from './outbox.mjs';
-import {mountHostSettings,modelName,sameModel} from './host-settings.mjs';
+import {mountHostSettings,modelName,sameModel,shortModel} from './host-settings.mjs';
 import {mountCards,workLine} from './cards.mjs';
 import {mountHealth} from './health.mjs';
 import {mountSearch} from './search.mjs';
 'use strict';
 const $=id=>document.getElementById(id);
-const UI_BUILD='20261227-client69',versionLabel=build=>'v'+(String(build).match(/client(\d+)$/)?.[1]||'?');
+const UI_BUILD='20261228-client70',versionLabel=build=>'v'+(String(build).match(/client(\d+)$/)?.[1]||'?');
 const legacyAgent='__coordinator__';
 const providers={claude:'Claude',codex:'Codex',minimax:'MiniMax',antigravity:'Google / Antigravity',local:'本地模型'};
 const providerName=value=>providers[value]||value||'代理';
@@ -24,6 +24,13 @@ function modelLabel(agent,terminal,last){
  if(preferred&&!sameModel(preferred,last?.model))return '下次：'+modelName(preferred);
  if(last?.provider===agent.provider&&last.model)return '上次：'+modelName(last.model);
  return providerName(agent.provider);
+}
+// The same answer as above the chat, for any member of any project.
+function memberModel(project,id){
+ const current=project.id===state.project&&!state.provisional,agent=project.agents.find(a=>a.id===id);
+ const terminal=!current?null:agent?terminalFor(agent):state.terminals.find(t=>t.address===state.control?.terminal);
+ const profile=agent||{provider:terminal?.provider||project.coordinatorProvider||'claude',model:project.coordinatorPreferredModel};
+ return shortModel(modelLabel(profile,terminal,project.lastModels?.[id]));
 }
 const activeProject=()=>state?.projects.find(p=>p.id===selection.project);
 const compactMode=matchMedia('(max-width:767px), (max-width:1023px) and (max-height:520px)');
@@ -498,7 +505,7 @@ function navEntries(query){
   if(query&&!rows.length&&!workers.length&&!whole)continue;
   const current=project.id===selection.project;
   add({key:'project:'+project.id,kind:'project',project:project.id,name:project.name,available:project.available!==false});
-  for(const row of rows)add({key:'row:'+project.id+':'+row.id,kind:'row',project:project.id,current,active:current&&row.id===(selectedAgent||legacyAgent),look:row.group?row.group.members.slice(0,2):lookOf(row.id,project.id),...row,line:rowLine(project,row.id,row.group)});
+  for(const row of rows)add({key:'row:'+project.id+':'+row.id,kind:'row',project:project.id,current,active:current&&row.id===(selectedAgent||legacyAgent),look:row.group?row.group.members.slice(0,2):lookOf(row.id,project.id),...row,model:row.group?'':memberModel(project,row.id),line:rowLine(project,row.id,row.group)});
   for(const w of workers)add({key:'worker:'+w.terminal,kind:'worker',project:project.id,terminal:w.terminal,name:w.name,line:{text:({working:'正在處理…',blocked:'需要你確認'})[w.status?.state]||'臨時幫手，點一下直接對話',tone:({working:'busy',blocked:'alert'})[w.status?.state]||''}});
  }
  return entries;
@@ -515,7 +522,7 @@ function createNavNode(entry){
   row.append(caption,add,edit);updateNavNode(row,entry);return row;
  }
  const row=el('div','member'),main=el('button','member-main'),copy=el('span','member-copy');main.type='button';
- copy.append(el('span','member-name'),el('span','member-line'));main.append(el('span','member-portrait'),copy,el('span','unread-dot'));row.append(main);
+ const head=el('span','member-head');head.append(el('span','member-name'),el('span','member-model'));copy.append(head,el('span','member-line'));main.append(el('span','member-portrait'),copy,el('span','unread-dot'));row.append(main);
  row.dataset.project=entry.project;const live=()=>navRecords.get(row);
  if(entry.kind==='worker'){
   row.classList.add('temporary-worker');row.dataset.worker=entry.terminal;
@@ -544,8 +551,8 @@ function updateNavNode(row,entry){
  const main=row.querySelector('.member-main'),line=row.querySelector('.member-line');
  row.classList.toggle('active',!!entry.active);row.classList.toggle('pinned',!!entry.pinned);row.classList.toggle('unread',!!entry.line.unread);row.draggable=entry.kind==='row'&&entry.current&&!entry.group;
  if(!before||JSON.stringify(before.look)!==JSON.stringify(entry.look))row.querySelector('.member-portrait').replaceChildren(entry.group?groupAvatar(entry.group,entry.project):avatar(entry.id||entry.terminal,entry.project));
- row.querySelector('.member-name').textContent=entry.name;line.textContent=entry.line.text;line.dataset.tone=entry.line.tone;
- main.setAttribute('aria-pressed',String(!!entry.active));main.setAttribute('aria-label',entry.name+(entry.pinned?'，已置頂':'')+(entry.line.unread?'，有新訊息':''));main.setAttribute('aria-description',entry.line.text);
+ row.querySelector('.member-name').textContent=entry.name;const model=row.querySelector('.member-model');model.textContent=model.title=entry.model||'';model.hidden=!entry.model;line.textContent=entry.line.text;line.dataset.tone=entry.line.tone;
+ main.setAttribute('aria-pressed',String(!!entry.active));main.setAttribute('aria-label',entry.name+(entry.model?'，'+entry.model:'')+(entry.pinned?'，已置頂':'')+(entry.line.unread?'，有新訊息':''));main.setAttribute('aria-description',entry.line.text);
  const more=row.querySelector('.member-more');if(more){more.hidden=!entry.current;more.setAttribute('aria-label',entry.name+'的操作選單');}
 }
 const reconcileNav=createMessageList($('members'),{create:createNavNode,update:updateNavNode});
